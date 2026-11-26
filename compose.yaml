@@ -2,14 +2,14 @@ name: stasis-tracker
 
 services:
   postgres:
-    image: postgres:17.12-bookworm
+    image: &postgres-image postgres:17.12-bookworm
     environment:
       POSTGRES_DB: ${POSTGRES_DB:-stasis}
       POSTGRES_USER: ${POSTGRES_USER:-stasis}
       POSTGRES_PASSWORD: "${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}"
     volumes:
       - postgres_data:/var/lib/postgresql/data
-    healthcheck:
+    healthcheck: &postgres-healthcheck
       test:
         - CMD-SHELL
         - pg_isready -h 127.0.0.1 -U "$$POSTGRES_USER" -d "$$POSTGRES_DB"
@@ -18,5 +18,46 @@ services:
       retries: 20
       start_period: 10s
 
+  backend:
+    build: ./backend
+    environment:
+      POSTGRES_HOST: postgres
+      POSTGRES_DB: ${POSTGRES_DB:-stasis}
+      POSTGRES_USER: ${POSTGRES_USER:-stasis}
+      POSTGRES_PASSWORD: "${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}"
+    depends_on:
+      postgres:
+        condition: service_healthy
+    ports:
+      - "127.0.0.1:8080:80"
+
+  postgres-test:
+    profiles: [test]
+    image: *postgres-image
+    environment: &test-postgres
+      POSTGRES_DB: stasis_test
+      POSTGRES_USER: stasis_test
+      POSTGRES_PASSWORD: stasis_test
+    tmpfs:
+      - /var/lib/postgresql/data
+    healthcheck: *postgres-healthcheck
+    networks: [test]
+
+  backend-test:
+    profiles: [test]
+    build: ./backend
+    environment:
+      <<: *test-postgres
+      TEST_POSTGRES_HOST: postgres-test
+      APP_ENV: test
+    depends_on:
+      postgres-test:
+        condition: service_healthy
+    networks: [test]
+
 volumes:
   postgres_data:
+
+networks:
+  test:
+    internal: true

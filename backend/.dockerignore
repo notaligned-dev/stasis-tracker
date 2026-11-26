@@ -1,0 +1,8 @@
+/vendor
+/var
+/.env.local
+/.env.*.local
+/.env.local.php
+/phpunit.xml
+/.phpunit.cache
+/config/reference.php
