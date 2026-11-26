@@ -30,6 +30,11 @@ services:
         condition: service_healthy
     ports:
       - "127.0.0.1:8080:80"
+    healthcheck:
+      test: ["CMD", "php", "-r", "exit(@file_get_contents('http://127.0.0.1/api/health') === false ? 1 : 0);"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
 
   postgres-test:
     profiles: [test]
