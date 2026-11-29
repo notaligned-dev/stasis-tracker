@@ -18,6 +18,13 @@ expectJson(request(['tasks:show', '5', '42'], $token, 'GET /api/projects/5/tasks
 $cleared = array_replace($task, ['description' => '']);
 expectJson(request(['tasks:update', '5', '42', '--description='], $token, 'PATCH /api/projects/5/tasks/42 HTTP/1.1', '200 OK', json_encode($cleared), requestData: ['description' => '']), $cleared);
 
+$placement = array_replace($task, ['sectionId' => 11, 'position' => 2]);
+expectJson(request(['tasks:place', '5', '42', '9', '11'], $token, 'POST /api/projects/5/tasks/42/placements HTTP/1.1', '201 Created', json_encode($placement), requestData: ['targetProjectId' => 9, 'sectionId' => 11]), $placement);
+expectJson(request(['tasks:unplace', '9', '42'], $token, 'DELETE /api/projects/9/tasks/42/placement HTTP/1.1', '200 OK', '{"id":42}'), ['id' => 42]);
+
+[$status, $stdout, $stderr] = request(['tasks:place', '5', '42', '9', '11'], $token, 'POST /api/projects/5/tasks/42/placements HTTP/1.1', '404 Not Found', '{"error":"project_not_found"}');
+check(0 !== $status && '' === $stdout && str_contains($stderr, '404'), 'A hidden project must fail on stderr.');
+
 [$status, $stdout, $stderr] = request(
     ['tasks:create', '5', '7', 'Недоступная колонка'],
     $token,

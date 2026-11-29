@@ -19,6 +19,8 @@ final class BoardCommand extends ApiCommand
         'tasks:create' => 'Добавить задачу в колонку проекта',
         'tasks:show' => 'Посмотреть задачу на доске проекта',
         'tasks:update' => 'Изменить название или описание задачи',
+        'tasks:place' => 'Разместить существующую задачу в другом проекте',
+        'tasks:unplace' => 'Убрать размещение задачи с доски проекта',
     ];
 
     public function __construct(private string $action, ApiClient $api)
@@ -30,8 +32,12 @@ final class BoardCommand extends ApiCommand
         if (in_array($action, ['projects:sections:rename', 'tasks:create'], true)) {
             $this->addArgument('section-id', InputArgument::REQUIRED, 'Числовой ID колонки');
         }
-        if (in_array($action, ['tasks:show', 'tasks:update'], true)) {
+        if (in_array($action, ['tasks:show', 'tasks:update', 'tasks:place', 'tasks:unplace'], true)) {
             $this->addArgument('task-id', InputArgument::REQUIRED, 'Числовой ID задачи');
+        }
+        if ('tasks:place' === $action) {
+            $this->addArgument('target-project-id', InputArgument::REQUIRED, 'Числовой ID целевого проекта');
+            $this->addArgument('section-id', InputArgument::REQUIRED, 'Числовой ID колонки в целевом проекте');
         }
         if (in_array($action, ['projects:sections:create', 'projects:sections:rename', 'tasks:create'], true)) {
             $this->addArgument('name', InputArgument::REQUIRED, 'Название');
@@ -65,11 +71,19 @@ final class BoardCommand extends ApiCommand
             'tasks:update' => $this->task($this->api->request(
                 'PATCH', $tasks.'/'.$this->argumentId($input, 'task-id', 'задачи'), 200, $this->taskFields($input),
             )),
+            'tasks:place' => $this->task($this->api->request('POST', $tasks.'/'.$this->argumentId($input, 'task-id', 'задачи').'/placements', 201, [
+                'targetProjectId' => $this->argumentId($input, 'target-project-id', 'целевого проекта'),
+                'sectionId' => $this->argumentId($input, 'section-id', 'колонки'),
+            ])),
+            'tasks:unplace' => $this->removePlacement($tasks, $this->argumentId($input, 'task-id', 'задачи')),
         };
     }
 
     protected function format(array $data): string
     {
+        if ('tasks:unplace' === $this->action) {
+            return 'Размещение задачи убрано (ID '.$data['id'].')';
+        }
         $title = static fn (array $item): string => sprintf('%s (ID %d)', $item['name'], $item['id']);
         if ('projects:board' === $this->action) {
             $lines = ['Доска проекта (ID '.$data['projectId'].')'];
@@ -97,6 +111,16 @@ final class BoardCommand extends ApiCommand
     private function argumentId(InputInterface $input, string $argument, string $entity): int
     {
         return $this->positiveId($input->getArgument($argument), 'Укажите корректный числовой ID '.$entity.'.');
+    }
+
+    private function removePlacement(string $tasksPath, int $taskId): array
+    {
+        $data = $this->api->request('DELETE', $tasksPath.'/'.$taskId.'/placement');
+        if ($taskId !== ($data->id ?? null)) {
+            throw new RuntimeException('API вернул JSON в неожиданном формате.');
+        }
+
+        return ['id' => $taskId];
     }
 
     private function taskFields(InputInterface $input): array
