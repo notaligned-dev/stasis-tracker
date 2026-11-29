@@ -177,3 +177,66 @@ test('участник размещает одну задачу на двух д
   await page.goto(boardPath(target))
   await expect(page.getByRole('alert')).toHaveText('Проект недоступен.')
 })
+
+test('участник меняет порядок мышью и клавиатурой, CLI видит результат, другая доска сохраняет порядок', async ({ page }) => {
+  const project = cli<Project>('projects:create', 'Порядок карточек')
+  const shared = cli<Project>('projects:create', 'Вторая доска для порядка')
+  cli<ProjectMember>('projects:members:add', project.id, 'board-member')
+  cli<ProjectMember>('projects:members:add', shared.id, 'board-member')
+  const [todo, doing, done] = cli<ProjectBoard>('projects:board', project.id).sections
+  const sharedColumn = cli<ProjectBoard>('projects:board', shared.id).sections[1]
+  const first = cli<BoardTask>('tasks:create', project.id, todo.id, 'Первая')
+  const second = cli<BoardTask>('tasks:create', project.id, todo.id, 'Вторая')
+  const third = cli<BoardTask>('tasks:create', project.id, todo.id, 'Третья')
+  const other = cli<BoardTask>('tasks:create', shared.id, sharedColumn.id, 'Соседняя')
+  const sharedPlacement = cli<BoardTask>('tasks:place', project.id, first.id, shared.id, sharedColumn.id)
+  const path = '/projects/' + project.id + '/board'
+  const column = (name: string) => page.getByRole('region', { name, exact: true })
+  const titles = (name: string) => column(name).getByRole('heading', { level: 4 })
+  const card = (task: BoardTask) => page.getByRole('article').filter({
+    has: page.getByRole('heading', { name: task.name, exact: true }),
+  })
+  const moveButton = (task: BoardTask) => card(task).getByRole('button', { name: /Переместить задачу/ })
+  const form = page.getByRole('form', { name: 'Перемещение задачи' })
+  const destination = form.getByRole('combobox', { name: 'Колонка' })
+  const position = form.getByRole('combobox', { name: 'Позиция' })
+  const submit = form.getByRole('button', { name: 'Переместить', exact: true })
+
+  await page.setViewportSize({ width: 1280, height: 1120 })
+  await signIn(page, 'board-member', path)
+  const drag = { sourcePosition: { x: 5, y: 5 }, steps: 12 }
+  await card(third).dragTo(card(first), { ...drag, targetPosition: { x: 5, y: 5 } })
+  await expect(titles(todo.name)).toHaveText([third.name, first.name, second.name])
+  await moveButton(first).press('Enter')
+  await destination.press('End')
+  await expect(destination).toHaveValue(String(done.id))
+  await submit.press('Enter')
+  await expect(titles(done.name)).toHaveText([first.name])
+  await expect(titles(todo.name)).toHaveText([third.name, second.name])
+
+  await page.reload()
+  await expect(titles(todo.name)).toHaveText([third.name, second.name])
+  await expect(titles(done.name)).toHaveText([first.name])
+  expect(cli<BoardTask>('tasks:move', project.id, second.id, done.id, '--before=' + first.id))
+    .toMatchObject({ sectionId: done.id, position: 0 })
+  await page.reload()
+  await expect(titles(done.name)).toHaveText([second.name, first.name])
+
+  await moveButton(third).click()
+  await destination.selectOption(String(done.id))
+  await position.selectOption(String(first.id))
+  cli<BoardTask>('tasks:move', project.id, first.id, doing.id)
+  await submit.click()
+  await expect(page.getByRole('alert')).toHaveText('Позиция уже недоступна. Выберите другую позицию.')
+  await expect(titles(doing.name)).toHaveText([first.name])
+  await expect(titles(done.name)).toHaveText([second.name])
+  await expect(titles(todo.name)).toHaveText([third.name])
+
+  await card(third).dragTo(column(doing.name).getByRole('heading', { level: 3 }), drag)
+  await expect(titles(doing.name)).toHaveText([first.name, third.name])
+  await page.reload()
+  await expect(titles(doing.name)).toHaveText([first.name, third.name])
+  expect(cli<BoardTask>('tasks:show', shared.id, first.id)).toEqual(sharedPlacement)
+  await page.goto('/projects/' + shared.id + '/board')
+  await expect(titles(sharedColumn.name)).toHaveText([other.name, first.name])
+})

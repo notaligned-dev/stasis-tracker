@@ -73,6 +73,10 @@ export function removePlacement(projectId: string, taskId: number): Promise<{ id
   return writeProject(collection + '/' + projectId + '/tasks/' + taskId + '/placement', 'DELETE')
 }
 
+export function moveTask(projectId: string, taskId: number, sectionId: number, beforeTaskId: number | null): Promise<BoardTask> {
+  return writeProject(collection + '/' + projectId + '/tasks/' + taskId + '/placement', 'PATCH', { sectionId, beforeTaskId })
+}
+
 async function writeProject<T>(path: string, method: 'POST' | 'PATCH' | 'DELETE', data?: object): Promise<T> {
   const tokens = await json<{ projects: string }>(await fetch('/api/auth/csrf'))
   const headers: Record<string, string> = { 'X-CSRF-Token': tokens.projects }
