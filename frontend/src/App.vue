@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { onMounted, onUnmounted, ref } from 'vue'
+import BoardPage from './BoardPage.vue'
 import ProjectsPage from './ProjectsPage.vue'
 
 type User = { id: number; login: string }
@@ -10,6 +11,7 @@ const pending = ref(false)
 const login = ref('')
 const password = ref('')
 const error = ref('')
+const boardProjectId = window.location.pathname.match(/^\/projects\/([1-9]\d*)\/board\/?$/)?.[1]
 
 async function checkSession() {
   pending.value = true
@@ -108,7 +110,7 @@ onUnmounted(() => window.removeEventListener('pageshow', restoreSession))
 </script>
 
 <template>
-  <main :class="{ 'signed-in': user }">
+  <main :class="{ 'signed-in': user, 'showing-board': user && boardProjectId }">
     <h1>Stasis Tracker</h1>
 
     <p v-if="error" role="alert">{{ error }}</p>
@@ -123,7 +125,14 @@ onUnmounted(() => window.removeEventListener('pageshow', restoreSession))
         <p>Вы вошли как <strong>{{ user.login }}</strong>.</p>
         <button type="button" :disabled="pending" @click="signOut">Выйти</button>
       </div>
-      <ProjectsPage :key="user.id" :user-id="user.id" @unauthenticated="sessionExpired" />
+      <BoardPage
+        v-if="boardProjectId"
+        :key="user.id"
+        :user-id="user.id"
+        :project-id="boardProjectId"
+        @unauthenticated="sessionExpired"
+      />
+      <ProjectsPage v-else :key="user.id" :user-id="user.id" @unauthenticated="sessionExpired" />
     </template>
 
     <form v-else @submit.prevent="signIn">
@@ -161,6 +170,10 @@ main {
 main.signed-in {
   max-width: 44rem;
   margin-top: 2rem;
+}
+
+main.showing-board {
+  max-width: 80rem;
 }
 
 .account {

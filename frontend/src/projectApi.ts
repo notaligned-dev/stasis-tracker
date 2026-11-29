@@ -1,6 +1,9 @@
 export type ProjectFields = { name: string; description: string }
 export type Project = ProjectFields & { id: number; ownerId: number }
 export type ProjectMember = { id: number; login: string; role: 'owner' | 'member' }
+export type BoardTask = ProjectFields & { id: number; sectionId: number; position: number }
+export type BoardSection = { id: number; name: string; tasks: BoardTask[] }
+export type ProjectBoard = { projectId: number; sections: BoardSection[] }
 
 export class ProjectRequestError extends Error {
   constructor(readonly status: number, readonly code?: string) {
@@ -41,6 +44,25 @@ export function addProjectMember(id: string, login: string): Promise<ProjectMemb
 
 export function removeProjectMember(id: string, userId: number): Promise<{ id: number }> {
   return writeProject(collection + '/' + id + '/members/' + userId, 'DELETE')
+}
+
+export function getProjectBoard(id: string): Promise<ProjectBoard> {
+  return fetch(collection + '/' + id + '/board').then(json<ProjectBoard>)
+}
+
+export function saveSection(projectId: string, name: string, sectionId?: number): Promise<Omit<BoardSection, 'tasks'>> {
+  const sections = collection + '/' + projectId + '/sections'
+  return sectionId === undefined
+    ? writeProject(sections, 'POST', { name })
+    : writeProject(sections + '/' + sectionId, 'PATCH', { name })
+}
+
+export function createTask(projectId: string, fields: Partial<ProjectFields> & { sectionId: number }): Promise<BoardTask> {
+  return writeProject(collection + '/' + projectId + '/tasks', 'POST', fields)
+}
+
+export function updateTask(projectId: string, taskId: number, changes: Partial<ProjectFields>): Promise<BoardTask> {
+  return writeProject(collection + '/' + projectId + '/tasks/' + taskId, 'PATCH', changes)
 }
 
 async function writeProject<T>(path: string, method: 'POST' | 'PATCH' | 'DELETE', data?: object): Promise<T> {

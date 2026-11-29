@@ -136,6 +136,10 @@ onMounted(load)
         <h3>Новый проект</h3>
       </template>
 
+      <p v-if="project && projectId">
+        <a :href="'/projects/' + projectId + '/board'">Открыть доску</a>
+      </p>
+
       <form v-if="canEdit" @submit.prevent="save" @input="saved = false">
         <label for="project-name">Название</label>
         <input id="project-name" v-model="name" name="name" :disabled="saving" required>
