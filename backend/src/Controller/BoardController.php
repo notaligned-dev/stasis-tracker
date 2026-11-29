@@ -134,6 +134,23 @@ final class BoardController
         };
     }
 
+    #[Route('/tasks/{taskId}/placement', methods: ['PATCH'])]
+    public function moveTask(#[CurrentUser] ?User $user, string $id, string $taskId, Request $request): JsonResponse
+    {
+        $projectId = $this->resolveProject($user, $id, $request);
+        if ($projectId instanceof JsonResponse) {
+            return $projectId;
+        }
+        $fields = $this->fields($request, ['sectionId', 'beforeTaskId']);
+        if (!isset($fields['sectionId'])) {
+            return $this->error('invalid_move', Response::HTTP_BAD_REQUEST);
+        }
+        $taskId = $this->positiveId($taskId);
+        $result = null === $taskId ? 'task_not_found' : $this->boards->moveTask($projectId, $taskId, $fields['sectionId'], $fields['beforeTaskId'] ?? null);
+
+        return is_array($result) ? $this->respond($result) : $this->error($result, Response::HTTP_NOT_FOUND);
+    }
+
     #[Route('/tasks/{taskId}/placement', methods: ['DELETE'])]
     public function removePlacement(#[CurrentUser] ?User $user, string $id, string $taskId, Request $request): JsonResponse
     {
@@ -168,7 +185,7 @@ final class BoardController
         return null === $project ? $this->error('project_not_found', Response::HTTP_NOT_FOUND) : $id;
     }
 
-    /** @return array{name?: string, description?: string, sectionId?: int, targetProjectId?: int}|null */
+    /** @return array{name?: string, description?: string, sectionId?: int, targetProjectId?: int, beforeTaskId?: ?int}|null */
     private function fields(Request $request, array $allowed): ?array
     {
         $payload = json_decode($request->getContent());
@@ -180,7 +197,10 @@ final class BoardController
             if (!in_array($field, $allowed, true)) {
                 return null;
             }
-            if (in_array($field, ['sectionId', 'targetProjectId'], true)) {
+            if ('beforeTaskId' === $field && null === $value) {
+                continue;
+            }
+            if (in_array($field, ['sectionId', 'targetProjectId', 'beforeTaskId'], true)) {
                 if (!is_int($value) || null === $this->positiveId($value)) {
                     return null;
                 }

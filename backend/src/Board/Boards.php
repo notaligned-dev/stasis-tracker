@@ -47,8 +47,7 @@ final class Boards
     public function createSection(int $projectId, string $name): array
     {
         return $this->connection->transactional(function () use ($projectId, $name): array {
-            // Serialize appends to the same board before allocating the next position.
-            $this->connection->fetchOne('SELECT id FROM project WHERE id = ? FOR NO KEY UPDATE', [$projectId]);
+            $this->lockBoard($projectId);
             $id = $this->connection->fetchOne(
                 'INSERT INTO board_section (project_id, name, position)
                  SELECT ?, ?, COALESCE(MAX(position) + 1, 0) FROM board_section WHERE project_id = ?
@@ -70,7 +69,8 @@ final class Boards
     public function createTask(int $projectId, int $sectionId, string $name, string $description): ?array
     {
         return $this->connection->transactional(function () use ($projectId, $sectionId, $name, $description): ?array {
-            if (!$this->lockSection($projectId, $sectionId)) {
+            $this->lockBoard($projectId);
+            if (!$this->sectionExists($projectId, $sectionId)) {
                 return null;
             }
 
@@ -92,7 +92,8 @@ final class Boards
             if (null === $task) {
                 return 'task_not_found';
             }
-            if (!$this->lockSection($targetProjectId, $sectionId)) {
+            $this->lockBoard($targetProjectId);
+            if (!$this->sectionExists($targetProjectId, $sectionId)) {
                 return 'section_not_found';
             }
             if (null !== $this->findTask($targetProjectId, $taskId)) {
@@ -106,6 +107,36 @@ final class Boards
         });
     }
 
+    /** @return array|'task_not_found'|'section_not_found'|'anchor_not_found' */
+    public function moveTask(int $projectId, int $taskId, int $sectionId, ?int $beforeTaskId): array|string
+    {
+        return $this->connection->transactional(function () use ($projectId, $taskId, $sectionId, $beforeTaskId): array|string {
+            $this->lockBoard($projectId);
+            $task = $this->findTask($projectId, $taskId);
+            if (null === $task) {
+                return 'task_not_found';
+            }
+            if (!$this->sectionExists($projectId, $sectionId)) {
+                return 'section_not_found';
+            }
+
+            $destination = $this->orderedTaskIds($projectId, $sectionId, $taskId);
+            $position = null === $beforeTaskId ? count($destination) : array_search($beforeTaskId, $destination, true);
+            if (false === $position) {
+                return 'anchor_not_found';
+            }
+            array_splice($destination, $position, 0, [$taskId]);
+
+            $order = [$sectionId => $destination];
+            if ($task['sectionId'] !== $sectionId) {
+                $order[$task['sectionId']] = $this->orderedTaskIds($projectId, $task['sectionId'], $taskId);
+            }
+            $this->writeOrder($projectId, $order);
+
+            return array_replace($task, ['sectionId' => $sectionId, 'position' => $position]);
+        });
+    }
+
     /**
      * @param list<int> $visibleProjectIds
      * @return array{id: int}|'task_not_found'|'last_accessible_placement'
@@ -116,6 +147,7 @@ final class Boards
             if (null === $this->lockTask($projectId, $taskId)) {
                 return 'task_not_found';
             }
+            $this->lockBoard($projectId);
             $remaining = $this->connection->fetchOne(
                 'SELECT 1 FROM task_placement WHERE task_id = ? AND project_id <> ? AND project_id IN (?) LIMIT 1',
                 [$taskId, $projectId, $visibleProjectIds],
@@ -171,12 +203,45 @@ final class Boards
         return $this->findTask($projectId, $taskId);
     }
 
-    private function lockSection(int $projectId, int $sectionId): bool
+    private function lockBoard(int $projectId): void
     {
-        // Serialize appends to this column across task creation and placement.
+        // Serialize placement writes on a board. Cross-board operations take an existing task lock first.
+        $this->connection->fetchOne('SELECT id FROM project WHERE id = ? FOR NO KEY UPDATE', [$projectId]);
+    }
+
+    private function sectionExists(int $projectId, int $sectionId): bool
+    {
         return false !== $this->connection->fetchOne(
-            'SELECT id FROM board_section WHERE project_id = ? AND id = ? FOR NO KEY UPDATE',
+            'SELECT id FROM board_section WHERE project_id = ? AND id = ?',
             [$projectId, $sectionId],
+        );
+    }
+
+    /** @return list<int> */
+    private function orderedTaskIds(int $projectId, int $sectionId, int $exceptTaskId): array
+    {
+        return array_map(intval(...), $this->connection->fetchFirstColumn(
+            'SELECT task_id FROM task_placement WHERE project_id = ? AND section_id = ? AND task_id <> ? ORDER BY position',
+            [$projectId, $sectionId, $exceptTaskId],
+        ));
+    }
+
+    /** @param array<int, list<int>> $order */
+    private function writeOrder(int $projectId, array $order): void
+    {
+        // The deferrable unique constraint checks the final positions after this single statement.
+        $this->connection->executeStatement(
+            'WITH new_order AS (
+                SELECT CAST(section.id AS int) AS section_id, CAST(card.id AS int) AS task_id, card.ordinality - 1 AS position
+                FROM json_each(CAST(? AS json)) AS section(id, tasks)
+                CROSS JOIN LATERAL json_array_elements_text(section.tasks) WITH ORDINALITY AS card(id, ordinality)
+             )
+             UPDATE task_placement AS placement
+             SET section_id = new_order.section_id, position = new_order.position
+             FROM new_order
+             WHERE placement.project_id = ? AND placement.task_id = new_order.task_id
+               AND (placement.section_id, placement.position) IS DISTINCT FROM (new_order.section_id, new_order.position)',
+            [json_encode($order, JSON_THROW_ON_ERROR), $projectId],
         );
     }
 
