@@ -65,6 +65,14 @@ export function updateTask(projectId: string, taskId: number, changes: Partial<P
   return writeProject(collection + '/' + projectId + '/tasks/' + taskId, 'PATCH', changes)
 }
 
+export function placeTask(projectId: string, taskId: number, targetProjectId: number, sectionId: number): Promise<BoardTask> {
+  return writeProject(collection + '/' + projectId + '/tasks/' + taskId + '/placements', 'POST', { targetProjectId, sectionId })
+}
+
+export function removePlacement(projectId: string, taskId: number): Promise<{ id: number }> {
+  return writeProject(collection + '/' + projectId + '/tasks/' + taskId + '/placement', 'DELETE')
+}
+
 async function writeProject<T>(path: string, method: 'POST' | 'PATCH' | 'DELETE', data?: object): Promise<T> {
   const tokens = await json<{ projects: string }>(await fetch('/api/auth/csrf'))
   const headers: Record<string, string> = { 'X-CSRF-Token': tokens.projects }
