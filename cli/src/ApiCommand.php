@@ -24,6 +24,16 @@ abstract class ApiCommand extends Command
 
     abstract protected function format(array $data): string;
 
+    protected function positiveId(string $value, string $diagnostic): int
+    {
+        $id = filter_var($value, FILTER_VALIDATE_INT, ['options' => ['min_range' => 1, 'max_range' => 2147483647]]);
+        if (false === $id) {
+            throw new InvalidArgumentException($diagnostic);
+        }
+
+        return $id;
+    }
+
     final protected function execute(InputInterface $input, OutputInterface $output): int
     {
         $error = $output instanceof ConsoleOutputInterface ? $output->getErrorOutput() : $output;

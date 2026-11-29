@@ -57,11 +57,7 @@ final class ProjectCommand extends ApiCommand
             return $this->project($data);
         }
 
-        $id = filter_var($input->getArgument('id'), FILTER_VALIDATE_INT, ['options' => ['min_range' => 1, 'max_range' => 2147483647]]);
-        if (false === $id) {
-            throw new InvalidArgumentException('Укажите корректный числовой ID проекта.');
-        }
-
+        $id = $this->positiveId($input->getArgument('id'), 'Укажите корректный числовой ID проекта.');
         $path = self::COLLECTION.'/'.$id;
         $data = 'update' === $this->action
             ? $this->api->request('PATCH', $path, 200, $this->fields($input))

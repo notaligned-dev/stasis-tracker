@@ -35,7 +35,7 @@ final class ApiClient
             try {
                 $options[CURLOPT_POSTFIELDS] = json_encode($data, JSON_THROW_ON_ERROR);
             } catch (JsonException) {
-                throw new InvalidArgumentException('Передайте название и описание в UTF-8.');
+                throw new InvalidArgumentException('Передайте текстовые поля в UTF-8.');
             }
             $headers[] = 'Content-Type: application/json';
         }
