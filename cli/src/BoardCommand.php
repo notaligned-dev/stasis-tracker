@@ -20,6 +20,7 @@ final class BoardCommand extends ApiCommand
         'tasks:show' => 'Посмотреть задачу на доске проекта',
         'tasks:update' => 'Изменить название или описание задачи',
         'tasks:place' => 'Разместить существующую задачу в другом проекте',
+        'tasks:move' => 'Переместить карточку на доске проекта',
         'tasks:unplace' => 'Убрать размещение задачи с доски проекта',
     ];
 
@@ -32,12 +33,16 @@ final class BoardCommand extends ApiCommand
         if (in_array($action, ['projects:sections:rename', 'tasks:create'], true)) {
             $this->addArgument('section-id', InputArgument::REQUIRED, 'Числовой ID колонки');
         }
-        if (in_array($action, ['tasks:show', 'tasks:update', 'tasks:place', 'tasks:unplace'], true)) {
+        if (in_array($action, ['tasks:show', 'tasks:update', 'tasks:place', 'tasks:move', 'tasks:unplace'], true)) {
             $this->addArgument('task-id', InputArgument::REQUIRED, 'Числовой ID задачи');
         }
         if ('tasks:place' === $action) {
             $this->addArgument('target-project-id', InputArgument::REQUIRED, 'Числовой ID целевого проекта');
             $this->addArgument('section-id', InputArgument::REQUIRED, 'Числовой ID колонки в целевом проекте');
+        }
+        if ('tasks:move' === $action) {
+            $this->addArgument('section-id', InputArgument::REQUIRED, 'Числовой ID колонки на этой доске');
+            $this->addOption('before', null, InputOption::VALUE_REQUIRED, 'ID карточки, перед которой нужно вставить задачу. Без параметра задача помещается в конец колонки.');
         }
         if (in_array($action, ['projects:sections:create', 'projects:sections:rename', 'tasks:create'], true)) {
             $this->addArgument('name', InputArgument::REQUIRED, 'Название');
@@ -75,6 +80,7 @@ final class BoardCommand extends ApiCommand
                 'targetProjectId' => $this->argumentId($input, 'target-project-id', 'целевого проекта'),
                 'sectionId' => $this->argumentId($input, 'section-id', 'колонки'),
             ])),
+            'tasks:move' => $this->moveTask($tasks, $input),
             'tasks:unplace' => $this->removePlacement($tasks, $this->argumentId($input, 'task-id', 'задачи')),
         };
     }
@@ -121,6 +127,17 @@ final class BoardCommand extends ApiCommand
         }
 
         return ['id' => $taskId];
+    }
+
+    private function moveTask(string $tasksPath, InputInterface $input): array
+    {
+        $taskId = $this->argumentId($input, 'task-id', 'задачи');
+        $fields = ['sectionId' => $this->argumentId($input, 'section-id', 'колонки')];
+        if (null !== $before = $input->getOption('before')) {
+            $fields['beforeTaskId'] = $this->positiveId($before, 'Укажите корректный числовой ID соседней карточки.');
+        }
+
+        return $this->task($this->api->request('PATCH', $tasksPath.'/'.$taskId.'/placement', 200, $fields));
     }
 
     private function taskFields(InputInterface $input): array

@@ -22,6 +22,11 @@ $placement = array_replace($task, ['sectionId' => 11, 'position' => 2]);
 expectJson(request(['tasks:place', '5', '42', '9', '11'], $token, 'POST /api/projects/5/tasks/42/placements HTTP/1.1', '201 Created', json_encode($placement), requestData: ['targetProjectId' => 9, 'sectionId' => 11]), $placement);
 expectJson(request(['tasks:unplace', '9', '42'], $token, 'DELETE /api/projects/9/tasks/42/placement HTTP/1.1', '200 OK', '{"id":42}'), ['id' => 42]);
 
+expectJson(request(['tasks:move', '5', '42', '11'], $token, 'PATCH /api/projects/5/tasks/42/placement HTTP/1.1', '200 OK', json_encode($placement), requestData: ['sectionId' => 11]), $placement);
+expectJson(request(['tasks:move', '5', '42', '11', '--before=46'], $token, 'PATCH /api/projects/5/tasks/42/placement HTTP/1.1', '200 OK', json_encode($placement), requestData: ['sectionId' => 11, 'beforeTaskId' => 46]), $placement);
+[$status, $stdout, $stderr] = request(['tasks:move', '5', '42', '11', '--before=46'], $token, 'PATCH /api/projects/5/tasks/42/placement HTTP/1.1', '404 Not Found', '{"error":"anchor_not_found"}', requestData: ['sectionId' => 11, 'beforeTaskId' => 46]);
+check(0 !== $status && '' === $stdout && str_contains($stderr, '404'), 'A missing anchor must fail on stderr.');
+
 [$status, $stdout, $stderr] = request(['tasks:place', '5', '42', '9', '11'], $token, 'POST /api/projects/5/tasks/42/placements HTTP/1.1', '404 Not Found', '{"error":"project_not_found"}');
 check(0 !== $status && '' === $stdout && str_contains($stderr, '404'), 'A hidden project must fail on stderr.');
 
