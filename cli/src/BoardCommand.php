@@ -1,0 +1,151 @@
+<?php
+
+declare(strict_types=1);
+
+namespace Stasis\Cli;
+
+use InvalidArgumentException;
+use RuntimeException;
+use Symfony\Component\Console\Input\InputArgument;
+use Symfony\Component\Console\Input\InputInterface;
+use Symfony\Component\Console\Input\InputOption;
+
+final class BoardCommand extends ApiCommand
+{
+    public const ACTIONS = [
+        'projects:board' => 'Показать доску проекта с ID колонок и задач',
+        'projects:sections:create' => 'Создать колонку',
+        'projects:sections:rename' => 'Переименовать колонку',
+        'tasks:create' => 'Добавить задачу в колонку проекта',
+        'tasks:show' => 'Посмотреть задачу на доске проекта',
+        'tasks:update' => 'Изменить название или описание задачи',
+    ];
+
+    public function __construct(private string $action, ApiClient $api)
+    {
+        parent::__construct($action, $api);
+        $this->setDescription(self::ACTIONS[$action]);
+        $this->addArgument('project-id', InputArgument::REQUIRED, 'Числовой ID проекта');
+
+        if (in_array($action, ['projects:sections:rename', 'tasks:create'], true)) {
+            $this->addArgument('section-id', InputArgument::REQUIRED, 'Числовой ID колонки');
+        }
+        if (in_array($action, ['tasks:show', 'tasks:update'], true)) {
+            $this->addArgument('task-id', InputArgument::REQUIRED, 'Числовой ID задачи');
+        }
+        if (in_array($action, ['projects:sections:create', 'projects:sections:rename', 'tasks:create'], true)) {
+            $this->addArgument('name', InputArgument::REQUIRED, 'Название');
+        }
+        if ('tasks:update' === $action) {
+            $this->addOption('name', null, InputOption::VALUE_REQUIRED, 'Новое название задачи');
+        }
+        if (in_array($action, ['tasks:create', 'tasks:update'], true)) {
+            $this->addOption('description', null, InputOption::VALUE_REQUIRED, 'Описание задачи');
+        }
+    }
+
+    protected function fetch(InputInterface $input): array
+    {
+        $path = '/projects/'.$this->argumentId($input, 'project-id', 'проекта');
+        $sections = $path.'/sections';
+        $tasks = $path.'/tasks';
+
+        return match ($this->action) {
+            'projects:board' => $this->board($this->api->request('GET', $path.'/board')),
+            'projects:sections:create' => $this->section($this->api->request(
+                'POST', $sections, 201, ['name' => $input->getArgument('name')],
+            )),
+            'projects:sections:rename' => $this->section($this->api->request(
+                'PATCH', $sections.'/'.$this->argumentId($input, 'section-id', 'колонки'), 200, ['name' => $input->getArgument('name')],
+            )),
+            'tasks:create' => $this->task($this->api->request(
+                'POST', $tasks, 201, ['sectionId' => $this->argumentId($input, 'section-id', 'колонки')] + $this->taskFields($input),
+            )),
+            'tasks:show' => $this->task($this->api->request('GET', $tasks.'/'.$this->argumentId($input, 'task-id', 'задачи'))),
+            'tasks:update' => $this->task($this->api->request(
+                'PATCH', $tasks.'/'.$this->argumentId($input, 'task-id', 'задачи'), 200, $this->taskFields($input),
+            )),
+        };
+    }
+
+    protected function format(array $data): string
+    {
+        $title = static fn (array $item): string => sprintf('%s (ID %d)', $item['name'], $item['id']);
+        if ('projects:board' === $this->action) {
+            $lines = ['Доска проекта (ID '.$data['projectId'].')'];
+            foreach ($data['sections'] as $section) {
+                $lines[] = $title($section);
+                foreach ($section['tasks'] as $task) {
+                    $lines[] = '  '.$title($task);
+                }
+            }
+
+            return implode(PHP_EOL, $lines);
+        }
+
+        $lines = [$title($data)];
+        if (isset($data['sectionId'])) {
+            $lines[] = 'Колонка (ID '.$data['sectionId'].')';
+            if ('' !== $data['description']) {
+                $lines[] = $data['description'];
+            }
+        }
+
+        return implode(PHP_EOL, $lines);
+    }
+
+    private function argumentId(InputInterface $input, string $argument, string $entity): int
+    {
+        return $this->positiveId($input->getArgument($argument), 'Укажите корректный числовой ID '.$entity.'.');
+    }
+
+    private function taskFields(InputInterface $input): array
+    {
+        $fields = array_filter([
+            'name' => 'tasks:create' === $this->action ? $input->getArgument('name') : $input->getOption('name'),
+            'description' => $input->getOption('description'),
+        ], static fn (?string $field): bool => null !== $field);
+        if ([] === $fields) {
+            throw new InvalidArgumentException('Передайте --name или --description.');
+        }
+
+        return $fields;
+    }
+
+    private function board(mixed $data): array
+    {
+        if (!is_int($data->projectId ?? null) || $data->projectId <= 0 || !is_array($data->sections ?? null)) {
+            throw new RuntimeException('API вернул JSON в неожиданном формате.');
+        }
+
+        $sections = [];
+        foreach ($data->sections as $section) {
+            if (!is_array($section->tasks ?? null)) {
+                throw new RuntimeException('API вернул JSON в неожиданном формате.');
+            }
+            $sections[] = $this->section($section) + ['tasks' => array_map($this->task(...), $section->tasks)];
+        }
+
+        return ['projectId' => $data->projectId, 'sections' => $sections];
+    }
+
+    private function section(mixed $data): array
+    {
+        if (!is_int($data->id ?? null) || $data->id <= 0 || !is_string($data->name ?? null)) {
+            throw new RuntimeException('API вернул JSON в неожиданном формате.');
+        }
+
+        return ['id' => $data->id, 'name' => $data->name];
+    }
+
+    private function task(mixed $data): array
+    {
+        $identity = $this->section($data);
+        if (!is_string($data->description ?? null) || !is_int($data->sectionId ?? null) || $data->sectionId <= 0
+            || !is_int($data->position ?? null) || $data->position < 0) {
+            throw new RuntimeException('API вернул JSON в неожиданном формате.');
+        }
+
+        return $identity + ['description' => $data->description, 'sectionId' => $data->sectionId, 'position' => $data->position];
+    }
+}
