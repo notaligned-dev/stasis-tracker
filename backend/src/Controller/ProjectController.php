@@ -1,0 +1,160 @@
+<?php
+
+namespace App\Controller;
+
+use App\Entity\Project;
+use App\Entity\User;
+use App\Project\Projects;
+use App\Security\ApiTokenRequestMatcher;
+use Symfony\Component\HttpFoundation\JsonResponse;
+use Symfony\Component\HttpFoundation\Request;
+use Symfony\Component\HttpFoundation\Response;
+use Symfony\Component\Routing\Attribute\Route;
+use Symfony\Component\Security\Csrf\CsrfToken;
+use Symfony\Component\Security\Csrf\CsrfTokenManagerInterface;
+use Symfony\Component\Security\Http\Attribute\CurrentUser;
+
+#[Route('/api/projects')]
+final class ProjectController
+{
+    public const CSRF_TOKEN_ID = 'projects';
+
+    public function __construct(
+        private Projects $projects,
+        private CsrfTokenManagerInterface $tokens,
+        private ApiTokenRequestMatcher $tokenRequests,
+    ) {
+    }
+
+    #[Route('', methods: ['GET'])]
+    public function list(#[CurrentUser] ?User $user): JsonResponse
+    {
+        if (null === $user) {
+            return $this->respond(['error' => 'unauthenticated'], Response::HTTP_UNAUTHORIZED);
+        }
+
+        return $this->respond(array_map($this->projectData(...), $this->projects->listFor($user)));
+    }
+
+    #[Route('/{id}', requirements: ['id' => '\d+'], methods: ['GET'])]
+    public function show(#[CurrentUser] ?User $user, string $id): JsonResponse
+    {
+        if (null === $user) {
+            return $this->respond(['error' => 'unauthenticated'], Response::HTTP_UNAUTHORIZED);
+        }
+
+        $projectId = $this->projectId($id);
+
+        return $this->projectResponse(null === $projectId ? null : $this->projects->findOwnedBy($user, $projectId));
+    }
+
+    #[Route('', methods: ['POST'])]
+    public function create(#[CurrentUser] ?User $user, Request $request): JsonResponse
+    {
+        if ($denied = $this->denyWrite($user, $request)) {
+            return $denied;
+        }
+
+        $fields = $this->fields($request);
+        if (!isset($fields['name'])) {
+            return $this->respond(['error' => 'invalid_project'], Response::HTTP_BAD_REQUEST);
+        }
+
+        $project = $this->projects->create($user, $fields['name'], $fields['description'] ?? '');
+
+        return $this->respond($this->projectData($project), Response::HTTP_CREATED);
+    }
+
+    #[Route('/{id}', requirements: ['id' => '\d+'], methods: ['PATCH'])]
+    public function update(#[CurrentUser] ?User $user, string $id, Request $request): JsonResponse
+    {
+        if ($denied = $this->denyWrite($user, $request)) {
+            return $denied;
+        }
+
+        $fields = $this->fields($request);
+        if (null === $fields) {
+            return $this->respond(['error' => 'invalid_project'], Response::HTTP_BAD_REQUEST);
+        }
+
+        $projectId = $this->projectId($id);
+        if (null === $projectId) {
+            return $this->projectResponse(null);
+        }
+
+        return $this->projectResponse($this->projects->update($user, $projectId, $fields['name'] ?? null, $fields['description'] ?? null));
+    }
+
+    private function denyWrite(?User $user, Request $request): ?JsonResponse
+    {
+        if (null === $user) {
+            return $this->respond(['error' => 'unauthenticated'], Response::HTTP_UNAUTHORIZED);
+        }
+
+        // Only a user authenticated by the stateless firewall can write without a session token.
+        if ($this->tokenRequests->matches($request)) {
+            return null;
+        }
+
+        $token = new CsrfToken(self::CSRF_TOKEN_ID, $request->headers->get('X-CSRF-Token', ''));
+
+        return $this->tokens->isTokenValid($token)
+            ? null
+            : $this->respond(['error' => 'invalid_csrf_token'], Response::HTTP_FORBIDDEN);
+    }
+
+    /** @return array{name?: string, description?: string}|null */
+    private function fields(Request $request): ?array
+    {
+        $payload = json_decode($request->getContent());
+        if (!$payload instanceof \stdClass) {
+            return null;
+        }
+
+        $fields = get_object_vars($payload);
+        foreach ($fields as $field => $value) {
+            if (!in_array($field, ['name', 'description'], true) || !is_string($value) || str_contains($value, "\0")) {
+                return null;
+            }
+        }
+
+        if (isset($fields['name'])) {
+            $name = trim($fields['name']);
+            if (1 !== preg_match('/\S/u', $name) || mb_strlen($name, 'UTF-8') > Project::NAME_MAX_LENGTH) {
+                return null;
+            }
+            $fields['name'] = $name;
+        }
+
+        return [] === $fields ? null : $fields;
+    }
+
+    private function projectId(string $id): ?int
+    {
+        $id = filter_var($id, FILTER_VALIDATE_INT, ['options' => ['min_range' => 1, 'max_range' => 2147483647]]);
+
+        return false === $id ? null : $id;
+    }
+
+    private function projectResponse(?Project $project): JsonResponse
+    {
+        return null === $project
+            ? $this->respond(['error' => 'project_not_found'], Response::HTTP_NOT_FOUND)
+            : $this->respond($this->projectData($project));
+    }
+
+    private function projectData(Project $project): array
+    {
+        return [
+            'id' => $project->getId(),
+            'name' => $project->getName(),
+            'description' => $project->getDescription(),
+            'ownerId' => $project->getOwnerId(),
+        ];
+    }
+
+    private function respond(array $data, int $status = Response::HTTP_OK): JsonResponse
+    {
+        return new JsonResponse($data, $status, ['Cache-Control' => 'no-store']);
+    }
+}

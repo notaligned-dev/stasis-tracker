@@ -29,6 +29,7 @@ final class SessionController implements AuthenticationSuccessHandlerInterface, 
         return new JsonResponse([
             'login' => $tokens->getToken('authenticate')->getValue(),
             'logout' => $tokens->getToken('logout')->getValue(),
+            'projects' => $tokens->getToken(ProjectController::CSRF_TOKEN_ID)->getValue(),
         ], headers: self::NO_STORE);
     }
 
