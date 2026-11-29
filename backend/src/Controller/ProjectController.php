@@ -5,24 +5,19 @@ namespace App\Controller;
 use App\Entity\Project;
 use App\Entity\User;
 use App\Project\Projects;
-use App\Security\ApiTokenRequestMatcher;
+use App\Project\ProjectWriteGuard;
 use Symfony\Component\HttpFoundation\JsonResponse;
 use Symfony\Component\HttpFoundation\Request;
 use Symfony\Component\HttpFoundation\Response;
 use Symfony\Component\Routing\Attribute\Route;
-use Symfony\Component\Security\Csrf\CsrfToken;
-use Symfony\Component\Security\Csrf\CsrfTokenManagerInterface;
 use Symfony\Component\Security\Http\Attribute\CurrentUser;
 
 #[Route('/api/projects')]
 final class ProjectController
 {
-    public const CSRF_TOKEN_ID = 'projects';
-
     public function __construct(
         private Projects $projects,
-        private CsrfTokenManagerInterface $tokens,
-        private ApiTokenRequestMatcher $tokenRequests,
+        private ProjectWriteGuard $writeGuard,
     ) {
     }
 
@@ -51,7 +46,7 @@ final class ProjectController
     #[Route('', methods: ['POST'])]
     public function create(#[CurrentUser] ?User $user, Request $request): JsonResponse
     {
-        if ($denied = $this->denyWrite($user, $request)) {
+        if ($denied = $this->writeGuard->denial($user, $request)) {
             return $denied;
         }
 
@@ -68,7 +63,7 @@ final class ProjectController
     #[Route('/{id}', requirements: ['id' => '\d+'], methods: ['PATCH'])]
     public function update(#[CurrentUser] ?User $user, string $id, Request $request): JsonResponse
     {
-        if ($denied = $this->denyWrite($user, $request)) {
+        if ($denied = $this->writeGuard->denial($user, $request)) {
             return $denied;
         }
 
@@ -109,7 +104,7 @@ final class ProjectController
     #[Route('/{id}/members', requirements: ['id' => '\d+'], methods: ['POST'])]
     public function addMember(#[CurrentUser] ?User $user, string $id, Request $request): JsonResponse
     {
-        if ($denied = $this->denyWrite($user, $request)) {
+        if ($denied = $this->writeGuard->denial($user, $request)) {
             return $denied;
         }
 
@@ -140,7 +135,7 @@ final class ProjectController
     #[Route('/{id}/members/{userId}', requirements: ['id' => '\d+', 'userId' => '\d+'], methods: ['DELETE'])]
     public function removeMember(#[CurrentUser] ?User $user, string $id, string $userId, Request $request): JsonResponse
     {
-        if ($denied = $this->denyWrite($user, $request)) {
+        if ($denied = $this->writeGuard->denial($user, $request)) {
             return $denied;
         }
 
@@ -166,24 +161,6 @@ final class ProjectController
         $projectId = $this->positiveId($id);
 
         return null === $projectId ? null : $this->projects->findOwnedBy($user, $projectId);
-    }
-
-    private function denyWrite(?User $user, Request $request): ?JsonResponse
-    {
-        if (null === $user) {
-            return $this->respond(['error' => 'unauthenticated'], Response::HTTP_UNAUTHORIZED);
-        }
-
-        // Only a user authenticated by the stateless firewall can write without a session token.
-        if ($this->tokenRequests->matches($request)) {
-            return null;
-        }
-
-        $token = new CsrfToken(self::CSRF_TOKEN_ID, $request->headers->get('X-CSRF-Token', ''));
-
-        return $this->tokens->isTokenValid($token)
-            ? null
-            : $this->respond(['error' => 'invalid_csrf_token'], Response::HTTP_FORBIDDEN);
     }
 
     /** @return array{name?: string, description?: string}|null */

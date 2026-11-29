@@ -1,0 +1,181 @@
+<?php
+
+namespace App\Controller;
+
+use App\Board\Boards;
+use App\Entity\User;
+use App\Project\Projects;
+use App\Project\ProjectWriteGuard;
+use Symfony\Component\HttpFoundation\JsonResponse;
+use Symfony\Component\HttpFoundation\Request;
+use Symfony\Component\HttpFoundation\Response;
+use Symfony\Component\Routing\Attribute\Route;
+use Symfony\Component\Security\Http\Attribute\CurrentUser;
+
+#[Route('/api/projects/{id}', requirements: ['id' => '\d+', 'sectionId' => '\d+', 'taskId' => '\d+'])]
+final class BoardController
+{
+    private const NAME_MAX_LENGTH = 255;
+
+    public function __construct(
+        private Projects $projects,
+        private Boards $boards,
+        private ProjectWriteGuard $writeGuard,
+    ) {
+    }
+
+    #[Route('/board', methods: ['GET'])]
+    public function read(#[CurrentUser] ?User $user, string $id): JsonResponse
+    {
+        $projectId = $this->resolveProject($user, $id);
+
+        return $projectId instanceof JsonResponse ? $projectId : $this->respond($this->boards->read($projectId));
+    }
+
+    #[Route('/sections', methods: ['POST'])]
+    public function createSection(#[CurrentUser] ?User $user, string $id, Request $request): JsonResponse
+    {
+        $projectId = $this->resolveProject($user, $id, $request, ownerOnly: true);
+        if ($projectId instanceof JsonResponse) {
+            return $projectId;
+        }
+        $name = $this->fields($request, ['name'])['name'] ?? null;
+        if (null === $name) {
+            return $this->error('invalid_section', Response::HTTP_BAD_REQUEST);
+        }
+
+        return $this->respond($this->boards->createSection($projectId, $name), Response::HTTP_CREATED);
+    }
+
+    #[Route('/sections/{sectionId}', methods: ['PATCH'])]
+    public function renameSection(#[CurrentUser] ?User $user, string $id, string $sectionId, Request $request): JsonResponse
+    {
+        $projectId = $this->resolveProject($user, $id, $request, ownerOnly: true);
+        if ($projectId instanceof JsonResponse) {
+            return $projectId;
+        }
+        $name = $this->fields($request, ['name'])['name'] ?? null;
+        if (null === $name) {
+            return $this->error('invalid_section', Response::HTTP_BAD_REQUEST);
+        }
+        $sectionId = $this->positiveId($sectionId);
+        $section = null === $sectionId ? null : $this->boards->renameSection($projectId, $sectionId, $name);
+
+        return $this->found($section, 'section_not_found');
+    }
+
+    #[Route('/tasks', methods: ['POST'])]
+    public function createTask(#[CurrentUser] ?User $user, string $id, Request $request): JsonResponse
+    {
+        $projectId = $this->resolveProject($user, $id, $request);
+        if ($projectId instanceof JsonResponse) {
+            return $projectId;
+        }
+        $fields = $this->fields($request, ['name', 'description', 'sectionId']);
+        if (!isset($fields['name'], $fields['sectionId'])) {
+            return $this->error('invalid_task', Response::HTTP_BAD_REQUEST);
+        }
+        $task = $this->boards->createTask($projectId, $fields['sectionId'], $fields['name'], $fields['description'] ?? '');
+
+        return $this->found($task, 'section_not_found', Response::HTTP_CREATED);
+    }
+
+    #[Route('/tasks/{taskId}', methods: ['GET'])]
+    public function readTask(#[CurrentUser] ?User $user, string $id, string $taskId): JsonResponse
+    {
+        $projectId = $this->resolveProject($user, $id);
+        if ($projectId instanceof JsonResponse) {
+            return $projectId;
+        }
+        $taskId = $this->positiveId($taskId);
+
+        return $this->found(null === $taskId ? null : $this->boards->findTask($projectId, $taskId), 'task_not_found');
+    }
+
+    #[Route('/tasks/{taskId}', methods: ['PATCH'])]
+    public function updateTask(#[CurrentUser] ?User $user, string $id, string $taskId, Request $request): JsonResponse
+    {
+        $projectId = $this->resolveProject($user, $id, $request);
+        if ($projectId instanceof JsonResponse) {
+            return $projectId;
+        }
+        $fields = $this->fields($request, ['name', 'description']);
+        if (null === $fields) {
+            return $this->error('invalid_task', Response::HTTP_BAD_REQUEST);
+        }
+        $taskId = $this->positiveId($taskId);
+        $task = null === $taskId ? null : $this->boards->updateTask($projectId, $taskId, $fields['name'] ?? null, $fields['description'] ?? null);
+
+        return $this->found($task, 'task_not_found');
+    }
+
+    private function resolveProject(?User $user, string $id, ?Request $write = null, bool $ownerOnly = false): int|JsonResponse
+    {
+        if (null === $user) {
+            return $this->error('unauthenticated', Response::HTTP_UNAUTHORIZED);
+        }
+        if (null !== $write && $denied = $this->writeGuard->denial($user, $write)) {
+            return $denied;
+        }
+        $id = $this->positiveId($id);
+        if (null === $id) {
+            return $this->error('project_not_found', Response::HTTP_NOT_FOUND);
+        }
+        $project = $ownerOnly ? $this->projects->findOwnedBy($user, $id) : $this->projects->findVisibleTo($user, $id);
+
+        return null === $project ? $this->error('project_not_found', Response::HTTP_NOT_FOUND) : $id;
+    }
+
+    /** @return array{name?: string, description?: string, sectionId?: int}|null */
+    private function fields(Request $request, array $allowed): ?array
+    {
+        $payload = json_decode($request->getContent());
+        if (!$payload instanceof \stdClass) {
+            return null;
+        }
+        $fields = get_object_vars($payload);
+        foreach ($fields as $field => $value) {
+            if (!in_array($field, $allowed, true)) {
+                return null;
+            }
+            if ('sectionId' === $field) {
+                if (!is_int($value) || null === $this->positiveId($value)) {
+                    return null;
+                }
+            } elseif (!is_string($value) || str_contains($value, "\0")) {
+                return null;
+            }
+        }
+        if (isset($fields['name'])) {
+            $name = trim($fields['name']);
+            if (1 !== preg_match('/\S/u', $name) || mb_strlen($name, 'UTF-8') > self::NAME_MAX_LENGTH) {
+                return null;
+            }
+            $fields['name'] = $name;
+        }
+
+        return [] === $fields ? null : $fields;
+    }
+
+    private function positiveId(int|string $id): ?int
+    {
+        $id = filter_var($id, FILTER_VALIDATE_INT, ['options' => ['min_range' => 1, 'max_range' => 2147483647]]);
+
+        return false === $id ? null : $id;
+    }
+
+    private function found(?array $data, string $missing, int $status = Response::HTTP_OK): JsonResponse
+    {
+        return null === $data ? $this->error($missing, Response::HTTP_NOT_FOUND) : $this->respond($data, $status);
+    }
+
+    private function error(string $error, int $status): JsonResponse
+    {
+        return $this->respond(['error' => $error], $status);
+    }
+
+    private function respond(array $data, int $status = Response::HTTP_OK): JsonResponse
+    {
+        return new JsonResponse($data, $status, ['Cache-Control' => 'no-store']);
+    }
+}

@@ -2,6 +2,7 @@
 
 namespace App\Project;
 
+use App\Board\Boards;
 use App\Entity\Project;
 use App\Entity\User;
 use Doctrine\ORM\EntityManagerInterface;
@@ -9,7 +10,7 @@ use Doctrine\ORM\QueryBuilder;
 
 final class Projects
 {
-    public function __construct(private EntityManagerInterface $manager)
+    public function __construct(private EntityManagerInterface $manager, private Boards $boards)
     {
     }
 
@@ -53,11 +54,14 @@ final class Projects
 
     public function create(User $owner, string $name, string $description): Project
     {
-        $project = new Project($owner, $name, $description);
-        $this->manager->persist($project);
-        $this->manager->flush();
+        return $this->manager->wrapInTransaction(function () use ($owner, $name, $description): Project {
+            $project = new Project($owner, $name, $description);
+            $this->manager->persist($project);
+            $this->manager->flush();
+            $this->boards->initialize($project->getId());
 
-        return $project;
+            return $project;
+        });
     }
 
     public function update(User $user, int $id, ?string $name, ?string $description): ?Project

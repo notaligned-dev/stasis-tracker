@@ -3,6 +3,7 @@
 namespace App\Controller;
 
 use App\Entity\User;
+use App\Project\ProjectWriteGuard;
 use Symfony\Component\EventDispatcher\Attribute\AsEventListener;
 use Symfony\Component\HttpFoundation\JsonResponse;
 use Symfony\Component\HttpFoundation\Request;
@@ -29,7 +30,7 @@ final class SessionController implements AuthenticationSuccessHandlerInterface, 
         return new JsonResponse([
             'login' => $tokens->getToken('authenticate')->getValue(),
             'logout' => $tokens->getToken('logout')->getValue(),
-            'projects' => $tokens->getToken(ProjectController::CSRF_TOKEN_ID)->getValue(),
+            'projects' => $tokens->getToken(ProjectWriteGuard::CSRF_TOKEN_ID)->getValue(),
         ], headers: self::NO_STORE);
     }
 

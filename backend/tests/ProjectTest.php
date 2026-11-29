@@ -20,6 +20,7 @@ final class ProjectTest extends WebTestCase
     private Connection $connection;
     private array $accountIds = [];
     private array $projectIds = [];
+    private array $taskIds = [];
 
     protected function setUp(): void
     {
@@ -37,6 +38,9 @@ final class ProjectTest extends WebTestCase
     {
         foreach ($this->projectIds as $id) {
             $this->connection->delete('project', ['id' => $id]);
+        }
+        foreach ($this->taskIds as $id) {
+            $this->connection->delete('task', ['id' => $id]);
         }
         foreach ($this->accountIds as $id) {
             $this->connection->delete('app_user', ['id' => $id]);
@@ -225,6 +229,93 @@ final class ProjectTest extends WebTestCase
         self::assertSame($project, $this->request('GET', $detail, 200));
         $project['description'] = 'Владелец сохранил права';
         self::assertSame($project, $this->request('PATCH', $detail, 200, ['description' => $project['description']], $csrf));
+    }
+
+    public function testBoardRolesAndBoardScopedTasks(): void
+    {
+        [, $ownerLogin, $ownerToken] = $this->createAccount();
+        [$memberId, $memberLogin, $memberToken] = $this->createAccount();
+        [, , $outsiderToken] = $this->createAccount();
+        $owner = ['HTTP_AUTHORIZATION' => 'Bearer '.$ownerToken];
+        $member = ['HTTP_AUTHORIZATION' => 'Bearer '.$memberToken];
+        $outsider = ['HTTP_AUTHORIZATION' => 'Bearer '.$outsiderToken];
+        $project = $this->createProjectForBoard($owner);
+        $otherProject = $this->createProjectForBoard($owner);
+        $this->request('POST', $project.'/members', 200, ['login' => $memberLogin], $owner);
+
+        $board = $this->request('GET', $project.'/board', 200, headers: $owner);
+        self::assertSame((int) basename($project), $board['projectId']);
+        self::assertSame(['К работе', 'В работе', 'Готово'], array_column($board['sections'], 'name'));
+        self::assertSame([[], [], []], array_column($board['sections'], 'tasks'));
+        self::assertSame($board, $this->request('GET', $project.'/board', 200, headers: $member));
+        $this->request('GET', $project.'/board', 401);
+
+        $sections = $project.'/sections';
+        $tasks = $project.'/tasks';
+        $otherBoard = $this->request('GET', $otherProject.'/board', 200, headers: $owner);
+        $foreignSection = $otherBoard['sections'][0]['id'];
+        $draft = ['name' => 'Обзор', 'description' => "Строка 1\nСтрока 2"];
+        self::assertSame(['error' => 'section_not_found'], $this->request('POST', $tasks, 404, $draft + ['sectionId' => $foreignSection], $owner));
+        $this->request('PATCH', $sections.'/'.$foreignSection, 404, ['name' => 'Из другого проекта'], $owner);
+        $this->request('POST', $sections, 404, ['name' => 'Запрещено'], $member);
+        $this->request('PATCH', $sections.'/'.$board['sections'][0]['id'], 404, ['name' => 'Запрещено'], $member);
+
+        $column = $this->request('POST', $sections, 201, ['name' => '  Проверка  '], $owner);
+        self::assertIsInt($column['id']);
+        self::assertSame('Проверка', $column['name']);
+        $sectionId = $column['id'];
+        $section = $sections.'/'.$sectionId;
+        self::assertSame(['id' => $sectionId, 'name' => 'Ревью'], $this->request('PATCH', $section, 200, ['name' => 'Ревью'], $owner));
+        $this->request('POST', $tasks, 400, $draft + ['sectionId' => (string) $sectionId], $member);
+        $task = $this->request('POST', $tasks, 201, $draft + ['sectionId' => $sectionId], $member);
+        $this->taskIds[] = $task['id'];
+        self::assertIsInt($task['id']);
+        self::assertSame(['id' => $task['id'], ...$draft, 'sectionId' => $sectionId, 'position' => 0], $task);
+        $nextTask = $this->request('POST', $tasks, 201, ['name' => 'Дальше', 'sectionId' => $sectionId], $owner);
+        $this->taskIds[] = $nextTask['id'];
+        self::assertSame(1, $nextTask['position']);
+        self::assertSame('', $nextTask['description']);
+        $taskPath = $tasks.'/'.$task['id'];
+
+        $this->request('GET', $otherProject.'/tasks/'.$task['id'], 404, headers: $owner);
+        $this->request('PATCH', $otherProject.'/tasks/'.$task['id'], 404, ['name' => 'Запрещено'], $owner);
+        $this->request('PATCH', $taskPath, 400, ['sectionId' => $foreignSection], $member);
+        $task['name'] = 'Завершить обзор';
+        self::assertSame($task, $this->request('PATCH', $taskPath, 200, ['name' => $task['name']], $owner));
+        $task['description'] = '';
+        self::assertSame($task, $this->request('PATCH', $taskPath, 200, ['description' => ''], $member));
+        self::assertSame($task, $this->request('GET', $taskPath, 200, headers: $owner));
+        $board['sections'][] = ['id' => $sectionId, 'name' => 'Ревью', 'tasks' => [$task, $nextTask]];
+        self::assertSame($board, $this->request('GET', $project.'/board', 200, headers: $member));
+
+        $privateRequests = [
+            ['GET', $project, null], ['GET', $project.'/board', null], ['GET', $taskPath, null],
+            ['POST', $sections, ['name' => 'Запрещено']], ['PATCH', $section, ['name' => 'Запрещено']],
+            ['POST', $tasks, $draft + ['sectionId' => $sectionId]], ['PATCH', $taskPath, ['name' => 'Запрещено']],
+        ];
+        foreach ($privateRequests as [$method, $path, $body]) {
+            self::assertSame(['error' => 'project_not_found'], $this->request($method, $path, 404, $body, $outsider));
+        }
+        $this->request('DELETE', $project.'/members/'.$memberId, 200, headers: $owner);
+        foreach ($privateRequests as [$method, $path, $body]) {
+            self::assertSame(['error' => 'project_not_found'], $this->request($method, $path, 404, $body, $member));
+        }
+
+        $csrf = ['HTTP_X_CSRF_TOKEN' => $this->signIn($ownerLogin)];
+        self::assertSame(['error' => 'invalid_csrf_token'], $this->request('PATCH', $section, 403, ['name' => 'Без CSRF']));
+        self::assertSame(['error' => 'invalid_csrf_token'], $this->request('PATCH', $taskPath, 403, ['name' => 'Без CSRF']));
+        self::assertSame(['error' => 'invalid_section'], $this->request('PATCH', $section, 400, ['name' => '   '], $csrf));
+        $task['name'] = 'Правка через сессию';
+        self::assertSame($task, $this->request('PATCH', $taskPath, 200, ['name' => $task['name']], $csrf));
+        self::assertSame($task, $this->request('GET', $taskPath, 200, headers: $owner));
+    }
+
+    private function createProjectForBoard(array $headers): string
+    {
+        $project = $this->request('POST', self::COLLECTION, 201, ['name' => 'Проект с доской'], $headers);
+        $this->projectIds[] = $project['id'];
+
+        return self::COLLECTION.'/'.$project['id'];
     }
 
     private function createAccount(): array
