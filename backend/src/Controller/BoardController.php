@@ -109,6 +109,48 @@ final class BoardController
         return $this->found($task, 'task_not_found');
     }
 
+    #[Route('/tasks/{taskId}/placements', methods: ['POST'])]
+    public function placeTask(#[CurrentUser] ?User $user, string $id, string $taskId, Request $request): JsonResponse
+    {
+        $projectId = $this->resolveProject($user, $id, $request);
+        if ($projectId instanceof JsonResponse) {
+            return $projectId;
+        }
+        $fields = $this->fields($request, ['targetProjectId', 'sectionId']);
+        if (!isset($fields['targetProjectId'], $fields['sectionId']) || $fields['targetProjectId'] === $projectId) {
+            return $this->error('invalid_placement', Response::HTTP_BAD_REQUEST);
+        }
+        $targetProjectId = $this->resolveProject($user, (string) $fields['targetProjectId']);
+        if ($targetProjectId instanceof JsonResponse) {
+            return $targetProjectId;
+        }
+        $taskId = $this->positiveId($taskId);
+        $result = null === $taskId ? 'task_not_found' : $this->boards->placeTask($projectId, $taskId, $targetProjectId, $fields['sectionId']);
+
+        return match ($result) {
+            'task_not_found', 'section_not_found' => $this->error($result, Response::HTTP_NOT_FOUND),
+            'placement_exists' => $this->error($result, Response::HTTP_CONFLICT),
+            default => $this->respond($result, Response::HTTP_CREATED),
+        };
+    }
+
+    #[Route('/tasks/{taskId}/placement', methods: ['DELETE'])]
+    public function removePlacement(#[CurrentUser] ?User $user, string $id, string $taskId, Request $request): JsonResponse
+    {
+        $projectId = $this->resolveProject($user, $id, $request);
+        if ($projectId instanceof JsonResponse) {
+            return $projectId;
+        }
+        $taskId = $this->positiveId($taskId);
+        $result = null === $taskId ? 'task_not_found' : $this->boards->removePlacement($projectId, $taskId, $this->projects->visibleIds($user));
+
+        return match ($result) {
+            'task_not_found' => $this->error($result, Response::HTTP_NOT_FOUND),
+            'last_accessible_placement' => $this->error($result, Response::HTTP_CONFLICT),
+            default => $this->respond($result),
+        };
+    }
+
     private function resolveProject(?User $user, string $id, ?Request $write = null, bool $ownerOnly = false): int|JsonResponse
     {
         if (null === $user) {
@@ -126,7 +168,7 @@ final class BoardController
         return null === $project ? $this->error('project_not_found', Response::HTTP_NOT_FOUND) : $id;
     }
 
-    /** @return array{name?: string, description?: string, sectionId?: int}|null */
+    /** @return array{name?: string, description?: string, sectionId?: int, targetProjectId?: int}|null */
     private function fields(Request $request, array $allowed): ?array
     {
         $payload = json_decode($request->getContent());
@@ -138,7 +180,7 @@ final class BoardController
             if (!in_array($field, $allowed, true)) {
                 return null;
             }
-            if ('sectionId' === $field) {
+            if (in_array($field, ['sectionId', 'targetProjectId'], true)) {
                 if (!is_int($value) || null === $this->positiveId($value)) {
                     return null;
                 }

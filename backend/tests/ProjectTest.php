@@ -310,6 +310,113 @@ final class ProjectTest extends WebTestCase
         self::assertSame($task, $this->request('GET', $taskPath, 200, headers: $owner));
     }
 
+    public function testTaskPlacementSharesFieldsAndKeepsSectionAndPositionLocal(): void
+    {
+        [, , $ownerToken] = $this->createAccount();
+        [, $memberLogin, $memberToken] = $this->createAccount();
+        $owner = ['HTTP_AUTHORIZATION' => 'Bearer '.$ownerToken];
+        $member = ['HTTP_AUTHORIZATION' => 'Bearer '.$memberToken];
+        $source = $this->createProjectForBoard($owner);
+        $target = $this->createProjectForBoard($owner);
+        foreach ([$source, $target] as $project) {
+            $this->request('POST', $project.'/members', 200, ['login' => $memberLogin], $owner);
+        }
+        $sourceSection = $this->request('GET', $source.'/board', 200, headers: $member)['sections'][0]['id'];
+        $targetSection = $this->request('GET', $target.'/board', 200, headers: $member)['sections'][1]['id'];
+        $task = $this->request('POST', $source.'/tasks', 201, ['name' => 'Общая задача', 'description' => 'Черновик', 'sectionId' => $sourceSection], $owner);
+        $blocker = $this->request('POST', $target.'/tasks', 201, ['name' => 'Первая в колонке', 'sectionId' => $targetSection], $owner);
+        $this->taskIds = [$task['id'], $blocker['id']];
+        $sourceTask = $source.'/tasks/'.$task['id'];
+        $targetTask = $target.'/tasks/'.$task['id'];
+        $targetId = (int) basename($target);
+        $link = ['targetProjectId' => $targetId, 'sectionId' => $targetSection];
+        $csrf = ['HTTP_X_CSRF_TOKEN' => $this->signIn($memberLogin)];
+
+        self::assertSame(['error' => 'invalid_csrf_token'], $this->request('POST', $sourceTask.'/placements', 403, $link));
+        self::assertSame(['error' => 'invalid_csrf_token'], $this->request('DELETE', $sourceTask.'/placement', 403));
+        self::assertSame(['error' => 'invalid_placement'], $this->request('POST', $sourceTask.'/placements', 400, ['targetProjectId' => (int) basename($source), 'sectionId' => $sourceSection], $csrf));
+        self::assertSame(['error' => 'invalid_placement'], $this->request('POST', $sourceTask.'/placements', 400, ['targetProjectId' => (string) $targetId, 'sectionId' => $targetSection], $csrf));
+        self::assertSame(['error' => 'section_not_found'], $this->request('POST', $sourceTask.'/placements', 404, ['targetProjectId' => $targetId, 'sectionId' => $sourceSection], $csrf));
+        self::assertSame(['error' => 'last_accessible_placement'], $this->request('DELETE', $sourceTask.'/placement', 409, headers: $csrf));
+
+        $placement = array_replace($task, ['sectionId' => $targetSection, 'position' => 1]);
+        self::assertSame($placement, $this->request('POST', $sourceTask.'/placements', 201, $link, $csrf));
+        $duplicate = ['error' => 'placement_exists'];
+        self::assertSame($duplicate, $this->request('POST', $sourceTask.'/placements', 409, $link, $owner));
+        $otherColumn = $this->request('GET', $target.'/board', 200, headers: $owner)['sections'][0]['id'];
+        self::assertSame($duplicate, $this->request('POST', $sourceTask.'/placements', 409, array_replace($link, ['sectionId' => $otherColumn]), $owner));
+        self::assertSame($task, $this->request('GET', $sourceTask, 200, headers: $member));
+        self::assertSame([$blocker, $placement], $this->request('GET', $target.'/board', 200, headers: $member)['sections'][1]['tasks']);
+
+        $changes = ['name' => 'Обновлённая задача', 'description' => "Детали\nНа двух досках"];
+        $task = array_replace($task, $changes);
+        $placement = array_replace($placement, $changes);
+        self::assertSame($placement, $this->request('PATCH', $targetTask, 200, $changes, $member));
+        self::assertSame([$task], $this->request('GET', $source.'/board', 200, headers: $member)['sections'][0]['tasks']);
+        self::assertSame([$blocker, $placement], $this->request('GET', $target.'/board', 200, headers: $owner)['sections'][1]['tasks']);
+
+        self::assertSame(['id' => $task['id']], $this->request('DELETE', $targetTask.'/placement', 200, headers: $csrf));
+        self::assertSame(['error' => 'task_not_found'], $this->request('DELETE', $targetTask.'/placement', 404, headers: $member));
+        self::assertSame(['error' => 'task_not_found'], $this->request('GET', $targetTask, 404, headers: $owner));
+        self::assertSame([$blocker], $this->request('GET', $target.'/board', 200, headers: $member)['sections'][1]['tasks']);
+        self::assertSame($task, $this->request('GET', $sourceTask, 200, headers: $owner));
+        self::assertSame(['error' => 'last_accessible_placement'], $this->request('DELETE', $sourceTask.'/placement', 409, headers: $owner));
+        self::assertSame($task, $this->request('GET', $sourceTask, 200, headers: $owner));
+    }
+
+    public function testTaskPlacementRequiresBothProjectsAndDoesNotDiscloseHiddenPlacements(): void
+    {
+        [, , $ownerToken] = $this->createAccount();
+        [$memberId, $memberLogin, $memberToken] = $this->createAccount();
+        $owner = ['HTTP_AUTHORIZATION' => 'Bearer '.$ownerToken];
+        $member = ['HTTP_AUTHORIZATION' => 'Bearer '.$memberToken];
+        $source = $this->createProjectForBoard($owner);
+        $target = $this->createProjectForBoard($owner);
+        $other = $this->createProjectForBoard($member);
+        $sourceSection = $this->request('GET', $source.'/board', 200, headers: $owner)['sections'][0]['id'];
+        $targetSection = $this->request('GET', $target.'/board', 200, headers: $owner)['sections'][1]['id'];
+        $otherSection = $this->request('GET', $other.'/board', 200, headers: $member)['sections'][0]['id'];
+        $task = $this->request('POST', $source.'/tasks', 201, ['name' => 'Видимая задача', 'sectionId' => $sourceSection], $owner);
+        $this->taskIds[] = $task['id'];
+        $sourceTask = $source.'/tasks/'.$task['id'];
+        $targetTask = $target.'/tasks/'.$task['id'];
+        $placement = array_replace($task, ['sectionId' => $targetSection]);
+        $toTarget = ['targetProjectId' => (int) basename($target), 'sectionId' => $targetSection];
+        $toOther = ['targetProjectId' => (int) basename($other), 'sectionId' => $otherSection];
+        $missingProject = ['error' => 'project_not_found'];
+        $missingTask = ['error' => 'task_not_found'];
+        $last = ['error' => 'last_accessible_placement'];
+
+        self::assertSame($missingProject, $this->request('POST', $sourceTask.'/placements', 404, $toOther, $member));
+        $this->request('POST', $source.'/members', 200, ['login' => $memberLogin], $owner);
+        self::assertSame($missingProject, $this->request('POST', $sourceTask.'/placements', 404, $toTarget, $member));
+        self::assertSame($missingProject, $this->request('POST', $sourceTask.'/placements', 404, array_replace($toTarget, ['targetProjectId' => 2147483647]), $member));
+        self::assertSame(['error' => 'section_not_found'], $this->request('POST', $sourceTask.'/placements', 404, array_replace($toOther, ['sectionId' => $targetSection]), $member));
+        self::assertSame($missingTask, $this->request('POST', $other.'/tasks/'.$task['id'].'/placements', 404, [
+            'targetProjectId' => (int) basename($source), 'sectionId' => $sourceSection,
+        ], $member));
+        self::assertSame($last, $this->request('DELETE', $sourceTask.'/placement', 409, headers: $member));
+
+        $this->request('POST', $target.'/members', 200, ['login' => $memberLogin], $owner);
+        self::assertSame($placement, $this->request('POST', $sourceTask.'/placements', 201, $toTarget, $owner));
+        self::assertSame($placement, $this->request('GET', $targetTask, 200, headers: $member));
+        $csrf = ['HTTP_X_CSRF_TOKEN' => $this->signIn($memberLogin)];
+        $this->request('DELETE', $target.'/members/'.$memberId, 200, headers: $owner);
+
+        foreach ([[$member, $member], [[], $csrf]] as [$read, $write]) {
+            self::assertSame([(int) basename($source), (int) basename($other)], array_column($this->request('GET', self::COLLECTION, 200, headers: $read), 'id'));
+            self::assertSame($task, $this->request('GET', $sourceTask, 200, headers: $read));
+            self::assertSame([$task], $this->request('GET', $source.'/board', 200, headers: $read)['sections'][0]['tasks']);
+            self::assertSame($missingProject, $this->request('GET', $target.'/board', 404, headers: $read));
+            self::assertSame($missingProject, $this->request('GET', $targetTask, 404, headers: $read));
+            self::assertSame($missingProject, $this->request('POST', $sourceTask.'/placements', 404, $toTarget, $write));
+            self::assertSame($missingProject, $this->request('POST', $targetTask.'/placements', 404, $toOther, $write));
+            self::assertSame($missingProject, $this->request('DELETE', $targetTask.'/placement', 404, headers: $write));
+            self::assertSame($last, $this->request('DELETE', $sourceTask.'/placement', 409, headers: $write));
+        }
+        self::assertSame($placement, $this->request('GET', $targetTask, 200, headers: $owner));
+    }
+
     private function createProjectForBoard(array $headers): string
     {
         $project = $this->request('POST', self::COLLECTION, 201, ['name' => 'Проект с доской'], $headers);

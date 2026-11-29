@@ -2,7 +2,9 @@
 
 namespace App\Board;
 
+use Doctrine\DBAL\ArrayParameterType;
 use Doctrine\DBAL\Connection;
+use Doctrine\DBAL\ParameterType;
 
 final class Boards
 {
@@ -68,11 +70,7 @@ final class Boards
     public function createTask(int $projectId, int $sectionId, string $name, string $description): ?array
     {
         return $this->connection->transactional(function () use ($projectId, $sectionId, $name, $description): ?array {
-            // Check the project boundary and serialize appends to this column.
-            if (false === $this->connection->fetchOne(
-                'SELECT id FROM board_section WHERE project_id = ? AND id = ? FOR NO KEY UPDATE',
-                [$projectId, $sectionId],
-            )) {
+            if (!$this->lockSection($projectId, $sectionId)) {
                 return null;
             }
 
@@ -80,14 +78,55 @@ final class Boards
                 'INSERT INTO task (name, description) VALUES (?, ?) RETURNING id',
                 [$name, $description],
             );
-            $position = (int) $this->connection->fetchOne(
-                'INSERT INTO task_placement (project_id, task_id, section_id, position)
-                 SELECT ?, ?, ?, COALESCE(MAX(position) + 1, 0) FROM task_placement WHERE section_id = ?
-                 RETURNING position',
-                [$projectId, $id, $sectionId, $sectionId],
-            );
+            $position = $this->appendTask($projectId, $sectionId, $id);
 
             return ['id' => $id, 'name' => $name, 'description' => $description, 'sectionId' => $sectionId, 'position' => $position];
+        });
+    }
+
+    /** @return array|'task_not_found'|'section_not_found'|'placement_exists' */
+    public function placeTask(int $projectId, int $taskId, int $targetProjectId, int $sectionId): array|string
+    {
+        return $this->connection->transactional(function () use ($projectId, $taskId, $targetProjectId, $sectionId): array|string {
+            $task = $this->lockTask($projectId, $taskId);
+            if (null === $task) {
+                return 'task_not_found';
+            }
+            if (!$this->lockSection($targetProjectId, $sectionId)) {
+                return 'section_not_found';
+            }
+            if (null !== $this->findTask($targetProjectId, $taskId)) {
+                return 'placement_exists';
+            }
+
+            $task['sectionId'] = $sectionId;
+            $task['position'] = $this->appendTask($targetProjectId, $sectionId, $taskId);
+
+            return $task;
+        });
+    }
+
+    /**
+     * @param list<int> $visibleProjectIds
+     * @return array{id: int}|'task_not_found'|'last_accessible_placement'
+     */
+    public function removePlacement(int $projectId, int $taskId, array $visibleProjectIds): array|string
+    {
+        return $this->connection->transactional(function () use ($projectId, $taskId, $visibleProjectIds): array|string {
+            if (null === $this->lockTask($projectId, $taskId)) {
+                return 'task_not_found';
+            }
+            $remaining = $this->connection->fetchOne(
+                'SELECT 1 FROM task_placement WHERE task_id = ? AND project_id <> ? AND project_id IN (?) LIMIT 1',
+                [$taskId, $projectId, $visibleProjectIds],
+                [ParameterType::INTEGER, ParameterType::INTEGER, ArrayParameterType::INTEGER],
+            );
+            if (false === $remaining) {
+                return 'last_accessible_placement';
+            }
+            $this->connection->delete('task_placement', ['project_id' => $projectId, 'task_id' => $taskId]);
+
+            return ['id' => $taskId];
         });
     }
 
@@ -105,15 +144,50 @@ final class Boards
 
     public function updateTask(int $projectId, int $taskId, ?string $name, ?string $description): ?array
     {
-        $row = $this->connection->fetchAssociative(
-            'UPDATE task SET name = COALESCE(?, task.name), description = COALESCE(?, task.description)
-             FROM task_placement AS placement
-             WHERE task.id = placement.task_id AND placement.project_id = ? AND task.id = ?
-             RETURNING task.id, task.name, task.description, placement.section_id, placement.position',
-            [$name, $description, $projectId, $taskId],
-        );
+        return $this->connection->transactional(function () use ($projectId, $taskId, $name, $description): ?array {
+            $task = $this->lockTask($projectId, $taskId);
+            if (null === $task) {
+                return null;
+            }
+            $task['name'] = $name ?? $task['name'];
+            $task['description'] = $description ?? $task['description'];
+            $this->connection->update('task', ['name' => $task['name'], 'description' => $task['description']], ['id' => $taskId]);
 
-        return false === $row ? null : $this->taskData($row);
+            return $task;
+        });
+    }
+
+    private function lockTask(int $projectId, int $taskId): ?array
+    {
+        if (false === $this->connection->fetchOne(
+            'SELECT task.id FROM task JOIN task_placement AS placement ON placement.task_id = task.id
+             WHERE placement.project_id = ? AND task.id = ? FOR NO KEY UPDATE OF task',
+            [$projectId, $taskId],
+        )) {
+            return null;
+        }
+
+        // Recheck the placement after waiting for concurrent writes to this task.
+        return $this->findTask($projectId, $taskId);
+    }
+
+    private function lockSection(int $projectId, int $sectionId): bool
+    {
+        // Serialize appends to this column across task creation and placement.
+        return false !== $this->connection->fetchOne(
+            'SELECT id FROM board_section WHERE project_id = ? AND id = ? FOR NO KEY UPDATE',
+            [$projectId, $sectionId],
+        );
+    }
+
+    private function appendTask(int $projectId, int $sectionId, int $taskId): int
+    {
+        return (int) $this->connection->fetchOne(
+            'INSERT INTO task_placement (project_id, task_id, section_id, position)
+             SELECT ?, ?, ?, COALESCE(MAX(position) + 1, 0) FROM task_placement WHERE section_id = ?
+             RETURNING position',
+            [$projectId, $taskId, $sectionId, $sectionId],
+        );
     }
 
     private function taskData(array $row): array

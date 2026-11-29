@@ -20,6 +20,12 @@ final class Projects
         return $this->visibleTo($user)->orderBy('project.id', 'ASC')->getQuery()->getResult();
     }
 
+    /** @return list<int> */
+    public function visibleIds(User $user): array
+    {
+        return $this->visibleTo($user)->select('project.id')->getQuery()->getSingleColumnResult();
+    }
+
     public function findVisibleTo(User $user, int $id): ?Project
     {
         return $this->visibleTo($user)
