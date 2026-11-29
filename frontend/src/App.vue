@@ -123,7 +123,7 @@ onUnmounted(() => window.removeEventListener('pageshow', restoreSession))
         <p>Вы вошли как <strong>{{ user.login }}</strong>.</p>
         <button type="button" :disabled="pending" @click="signOut">Выйти</button>
       </div>
-      <ProjectsPage :key="user.id" @unauthenticated="sessionExpired" />
+      <ProjectsPage :key="user.id" :user-id="user.id" @unauthenticated="sessionExpired" />
     </template>
 
     <form v-else @submit.prevent="signIn">

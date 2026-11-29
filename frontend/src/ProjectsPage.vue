@@ -1,10 +1,12 @@
 <script setup lang="ts">
 import { computed, onMounted, ref } from 'vue'
+import ProjectMembers from './ProjectMembers.vue'
 import {
-  getProject, listProjects, ProjectRequestError, saveProject,
-  type Project, type ProjectFields,
+  getProject, getProjectMembers, listProjects, ProjectRequestError, saveProject,
+  type Project, type ProjectFields, type ProjectMember,
 } from './projectApi'
 
+const props = defineProps<{ userId: number }>()
 const emit = defineEmits<{ unauthenticated: [] }>()
 const pathname = window.location.pathname
 const isDetail = pathname.startsWith('/projects/')
@@ -12,6 +14,7 @@ const projectId = pathname.match(/^\/projects\/([1-9]\d*)\/?$/)?.[1]
 
 const projects = ref<Project[]>([])
 const project = ref<Project | null>(null)
+const members = ref<ProjectMember[]>([])
 const name = ref('')
 const description = ref('')
 const loading = ref(true)
@@ -30,7 +33,8 @@ const changes = computed<Partial<ProjectFields>>(() => {
   return fields
 })
 const nameLength = computed(() => Array.from(changes.value.name ?? '').length)
-const canSave = computed(() => !saving.value
+const canEdit = computed(() => !isDetail || project.value?.ownerId === props.userId)
+const canSave = computed(() => canEdit.value && !saving.value
   && Object.keys(changes.value).length > 0
   && (changes.value.name === undefined || (nameLength.value > 0 && nameLength.value <= nameLimit)))
 
@@ -39,15 +43,24 @@ function fillForm(value?: Project) {
   description.value = value?.description ?? ''
 }
 
+function markUnavailable() {
+  project.value = null
+  members.value = []
+  fillForm()
+  unavailable.value = true
+}
+
 async function load() {
   loading.value = true
   loadError.value = ''
   try {
     if (projectId !== undefined) {
-      project.value = await getProject(projectId)
+      const details = await getProject(projectId)
+      members.value = await getProjectMembers(projectId)
+      project.value = details
       fillForm(project.value)
     } else if (isDetail) {
-      unavailable.value = true
+      markUnavailable()
     } else {
       projects.value = await listProjects()
     }
@@ -55,7 +68,7 @@ async function load() {
     if (error instanceof ProjectRequestError && error.status === 401) {
       emit('unauthenticated')
     } else if (error instanceof ProjectRequestError && error.status === 404 && isDetail) {
-      unavailable.value = true
+      markUnavailable()
     } else {
       loadError.value = isDetail ? 'Не удалось загрузить проект.' : 'Не удалось загрузить проекты.'
     }
@@ -86,9 +99,7 @@ async function save() {
     if (error instanceof ProjectRequestError && error.status === 401) {
       emit('unauthenticated')
     } else if (error instanceof ProjectRequestError && error.status === 404 && isDetail) {
-      project.value = null
-      fillForm()
-      unavailable.value = true
+      markUnavailable()
     } else if (error instanceof ProjectRequestError && error.status === 400) {
       saveError.value = 'Проверьте название и описание проекта.'
     } else {
@@ -125,7 +136,7 @@ onMounted(load)
         <h3>Новый проект</h3>
       </template>
 
-      <form @submit.prevent="save" @input="saved = false">
+      <form v-if="canEdit" @submit.prevent="save" @input="saved = false">
         <label for="project-name">Название</label>
         <input id="project-name" v-model="name" name="name" :disabled="saving" required>
         <p v-if="nameLength > nameLimit" role="alert">Название должно содержать не более {{ nameLimit }} символов.</p>
@@ -139,6 +150,16 @@ onMounted(load)
         <p v-if="saveError" role="alert">{{ saveError }}</p>
         <p v-else-if="saved" role="status">{{ isDetail ? 'Изменения сохранены.' : 'Проект создан.' }}</p>
       </form>
+      <p v-else-if="project" class="description">{{ project.description || 'Описание не задано.' }}</p>
+
+      <ProjectMembers
+        v-if="project && projectId"
+        :project-id="projectId"
+        :initial-members="members"
+        :can-manage="canEdit"
+        @unauthenticated="emit('unauthenticated')"
+        @unavailable="markUnavailable"
+      />
     </template>
   </section>
 </template>
@@ -157,6 +178,10 @@ li + li {
 
 textarea {
   resize: vertical;
+}
+
+.description {
+  white-space: pre-wrap;
 }
 
 form p {

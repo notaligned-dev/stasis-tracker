@@ -37,6 +37,8 @@ it('shows a clear error when the credentials are rejected', async () => {
 
 const account = { id: 7, login: 'operator' }
 const project = { id: 42, name: 'Локальный проект', description: 'Исходное описание', ownerId: account.id }
+const owner = { ...account, role: 'owner' }
+const member = { id: 13, login: 'teammate', role: 'member' }
 
 it('shows an empty project list and adds a project through the session', async () => {
   const fetch = vi.fn()
@@ -73,6 +75,7 @@ it.each([project.name, '\u00a0Локальный проект\u00a0'])('saves on
   const fetch = vi.fn()
     .mockResolvedValueOnce(Response.json(account))
     .mockResolvedValueOnce(Response.json(original))
+    .mockResolvedValueOnce(Response.json([owner]))
     .mockResolvedValueOnce(Response.json({ projects: 'project-token' }))
     .mockResolvedValueOnce(Response.json(updated))
   vi.stubGlobal('fetch', fetch)
@@ -90,7 +93,7 @@ it.each([project.name, '\u00a0Локальный проект\u00a0'])('saves on
 
   expect(wrapper.text()).toContain('Изменения сохранены.')
   expect(fetch.mock.calls[1]).toEqual(['/api/projects/42'])
-  expect(fetch.mock.calls[3]).toEqual([
+  expect(fetch.mock.calls[4]).toEqual([
     '/api/projects/42',
     {
       method: 'PATCH',
@@ -109,6 +112,7 @@ it('sends a new name when the user renames a project', async () => {
   const fetch = vi.fn()
     .mockResolvedValueOnce(Response.json(account))
     .mockResolvedValueOnce(Response.json(original))
+    .mockResolvedValueOnce(Response.json([owner]))
     .mockResolvedValueOnce(Response.json({ projects: 'project-token' }))
     .mockResolvedValueOnce(Response.json(renamed))
   vi.stubGlobal('fetch', fetch)
@@ -119,8 +123,8 @@ it('sends a new name when the user renames a project', async () => {
   await wrapper.get('form').trigger('submit')
   await flushPromises()
 
-  expect(fetch.mock.calls[3][1].method).toBe('PATCH')
-  expect(JSON.parse(fetch.mock.calls[3][1].body)).toEqual({ name: renamed.name })
+  expect(fetch.mock.calls[4][1].method).toBe('PATCH')
+  expect(JSON.parse(fetch.mock.calls[4][1].body)).toEqual({ name: renamed.name })
   expect(wrapper.get('h2').text()).toBe(renamed.name)
 })
 
@@ -143,6 +147,7 @@ it('clears private data when a page is restored after the session ends', async (
   const fetch = vi.fn()
     .mockResolvedValueOnce(Response.json(account))
     .mockResolvedValueOnce(Response.json(project))
+    .mockResolvedValueOnce(Response.json([owner]))
     .mockResolvedValueOnce(Response.json({ error: 'unauthenticated' }, { status: 401 }))
   vi.stubGlobal('fetch', fetch)
 
@@ -155,4 +160,100 @@ it('clears private data when a page is restored after the session ends', async (
   expect(wrapper.find('h2').exists()).toBe(false)
   expect(wrapper.find('textarea').exists()).toBe(false)
   expect(wrapper.find('input[autocomplete="username"]').exists()).toBe(true)
+})
+
+it('shows project details and roster to a member with no edit controls', async () => {
+  window.history.replaceState({}, '', '/projects/42')
+  const fetch = vi.fn()
+    .mockResolvedValueOnce(Response.json(member))
+    .mockResolvedValueOnce(Response.json(project))
+    .mockResolvedValueOnce(Response.json([owner, member]))
+  vi.stubGlobal('fetch', fetch)
+
+  const wrapper = mount(App)
+  await flushPromises()
+  expect(wrapper.get('h2').text()).toBe(project.name)
+  expect(wrapper.text()).toContain(project.description)
+  expect(wrapper.text()).toContain('operator — владелец')
+  expect(wrapper.text()).toContain('teammate — участник')
+  expect(wrapper.find('form').exists()).toBe(false)
+  expect(wrapper.find('button[aria-label="Удалить teammate"]').exists()).toBe(false)
+})
+
+it('lets the owner add and remove a member with session CSRF', async () => {
+  window.history.replaceState({}, '', '/projects/42')
+  const fetch = vi.fn()
+    .mockResolvedValueOnce(Response.json(account))
+    .mockResolvedValueOnce(Response.json(project))
+    .mockResolvedValueOnce(Response.json([owner]))
+    .mockResolvedValueOnce(Response.json({ projects: 'project-token' }))
+    .mockResolvedValueOnce(Response.json(member))
+    .mockResolvedValueOnce(Response.json({ projects: 'project-token' }))
+    .mockResolvedValueOnce(Response.json({ id: member.id }))
+  vi.stubGlobal('fetch', fetch)
+
+  const wrapper = mount(App)
+  await flushPromises()
+  const roster = wrapper.get('section[aria-labelledby="project-members-heading"]')
+  expect(roster.find('button[aria-label="Удалить operator"]').exists()).toBe(false)
+  await roster.get('input[name="member-login"]').setValue(member.login)
+  await roster.get('form').trigger('submit')
+  await flushPromises()
+
+  expect(roster.text()).toContain('teammate — участник')
+  expect(fetch.mock.calls[4]).toEqual([
+    '/api/projects/42/members',
+    {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': 'project-token' },
+      body: JSON.stringify({ login: member.login }),
+    },
+  ])
+  await roster.get('button[aria-label="Удалить teammate"]').trigger('click')
+  await flushPromises()
+
+  expect(roster.text()).not.toContain('teammate')
+  expect(roster.text()).toContain('operator — владелец')
+  expect(fetch.mock.calls[6]).toEqual([
+    '/api/projects/42/members/13',
+    { method: 'DELETE', headers: { 'X-CSRF-Token': 'project-token' } },
+  ])
+})
+
+it('conceals project details if access is lost before the roster request', async () => {
+  window.history.replaceState({}, '', '/projects/42')
+  const fetch = vi.fn()
+    .mockResolvedValueOnce(Response.json(member))
+    .mockResolvedValueOnce(Response.json(project))
+    .mockResolvedValueOnce(Response.json({ error: 'project_not_found' }, { status: 404 }))
+  vi.stubGlobal('fetch', fetch)
+
+  const wrapper = mount(App)
+  await flushPromises()
+  expect(wrapper.get('[role="alert"]').text()).toBe('Проект недоступен.')
+  expect(wrapper.text()).not.toContain(project.name)
+  expect(wrapper.text()).not.toContain(project.description)
+})
+
+it('keeps the roster and input visible after an unknown login', async () => {
+  window.history.replaceState({}, '', '/projects/42')
+  const fetch = vi.fn()
+    .mockResolvedValueOnce(Response.json(account))
+    .mockResolvedValueOnce(Response.json(project))
+    .mockResolvedValueOnce(Response.json([owner]))
+    .mockResolvedValueOnce(Response.json({ projects: 'project-token' }))
+    .mockResolvedValueOnce(Response.json({ error: 'user_not_found' }, { status: 404 }))
+  vi.stubGlobal('fetch', fetch)
+
+  const wrapper = mount(App)
+  await flushPromises()
+  const roster = wrapper.get('section[aria-labelledby="project-members-heading"]')
+  const login = roster.get<HTMLInputElement>('input[name="member-login"]')
+  await login.setValue('unknown')
+  await roster.get('form').trigger('submit')
+  await flushPromises()
+
+  expect(roster.get('[role="alert"]').text()).toBe('Пользователь с таким логином не найден.')
+  expect(roster.text()).toContain('operator — владелец')
+  expect(login.element.value).toBe('unknown')
 })
