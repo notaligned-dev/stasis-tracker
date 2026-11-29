@@ -4,19 +4,41 @@ import { expect, test, type Page } from '@playwright/test'
 import type { BoardTask, Project, ProjectBoard, ProjectMember } from '../src/projectApi'
 
 const stasis = fileURLToPath(new URL('../../cli/stasis', import.meta.url))
+const repository = fileURLToPath(new URL('../..', import.meta.url))
 const apiUrl = new URL('api', process.env.STASIS_E2E_URL).href
 
-function cli<T>(...args: (string | number)[]): T {
-  const result = spawnSync('php', [stasis, ...args.map(String), '--json', '--no-interaction'], {
-    env: { ...process.env, STASIS_API_URL: apiUrl, STASIS_TOKEN: process.env.STASIS_E2E_TOKEN },
-    encoding: 'utf8',
-    timeout: 15_000,
-  })
-  if (result.error || result.status !== 0) {
-    throw new Error(`stasis ${args[0]} failed: ${result.error?.message ?? result.stderr.trim()}`)
+function cliClient(token: string | undefined, url = apiUrl) {
+  return function run<T>(...args: (string | number)[]): T {
+    const result = spawnSync('php', [stasis, ...args.map(String), '--json', '--no-interaction'], {
+      env: { ...process.env, STASIS_API_URL: url, STASIS_TOKEN: token },
+      encoding: 'utf8',
+      timeout: 15_000,
+    })
+    if (result.error || result.status !== 0) {
+      throw new Error(`stasis ${args[0]} failed: ${result.error?.message ?? result.stderr.trim()}`)
+    }
+
+    return JSON.parse(result.stdout) as T
+  }
+}
+
+const cli = cliClient(process.env.STASIS_E2E_TOKEN)
+
+function standCompose(...args: string[]) {
+  const composeArgs = JSON.parse(process.env.STASIS_E2E_COMPOSE_ARGS ?? '[]') as string[]
+  if (composeArgs[0] !== '-p' || !/^stasis-(board|placement|order|mvp)-e2e-[0-9a-f]{8}$/.test(composeArgs[1] ?? '')) {
+    throw new Error('Run the restart test through the isolated test stand.')
   }
 
-  return JSON.parse(result.stdout) as T
+  const result = spawnSync('docker', ['compose', ...composeArgs, ...args], {
+    cwd: repository,
+    encoding: 'utf8',
+    timeout: 100_000,
+  })
+  if (result.error || result.status !== 0) {
+    throw new Error(`docker compose ${args[0]} failed: ${result.error?.message ?? result.stderr.trim()}`)
+  }
+  return result.stdout.trim()
 }
 
 async function signIn(page: Page, login: string, path = '/') {
@@ -239,4 +261,99 @@ test('участник меняет порядок мышью и клавиат�
   expect(cli<BoardTask>('tasks:show', shared.id, first.id)).toEqual(sharedPlacement)
   await page.goto('/projects/' + shared.id + '/board')
   await expect(titles(sharedColumn.name)).toHaveText([other.name, first.name])
+})
+
+test('два пользователя видят общую задачу и порядок обоих размещений после перезапуска', async ({ browser, page }) => {
+  test.setTimeout(180_000)
+  const ownerLogin = 'board-owner'
+  const memberLogin = 'board-member'
+  const memberToken = process.env.STASIS_E2E_MEMBER_TOKEN
+  const memberCli = cliClient(memberToken)
+  const owner = cli<{ id: number; login: string }>('whoami')
+  const member = memberCli<{ id: number; login: string }>('whoami')
+  expect([owner.login, member.login]).toEqual([ownerLogin, memberLogin])
+
+  const source = cli<Project>('projects:create', 'MVP — Разработка', '--description=Первая доска')
+  cli<ProjectMember>('projects:members:add', source.id, memberLogin)
+  await signIn(page, memberLogin)
+  const targetName = 'MVP — Проверка'
+  await page.getByLabel('Название', { exact: true }).fill(targetName)
+  await page.getByLabel('Описание', { exact: true }).fill('Вторая доска')
+  await page.getByRole('button', { name: 'Создать проект' }).click()
+  await page.getByRole('link', { name: targetName, exact: true }).click()
+  await page.getByLabel('Логин пользователя').fill(ownerLogin)
+  await page.getByRole('button', { name: 'Добавить участника' }).click()
+  await expect(page.getByText(ownerLogin + ' — участник')).toBeVisible()
+  const target = memberCli<Project[]>('projects:list').find(({ name }) => name === targetName)!
+  expect(target.ownerId).toBe(member.id)
+
+  const boardPath = (project: Project) => '/projects/' + project.id + '/board'
+  const [sourceTodo] = cli<ProjectBoard>('projects:board', source.id).sections
+  const [targetTodo, targetDoing] = cli<ProjectBoard>('projects:board', target.id).sections
+  const sourceNeighbor = cli<BoardTask>('tasks:create', source.id, sourceTodo.id, 'Задача разработки')
+  const task = cli<BoardTask>('tasks:create', source.id, sourceTodo.id, 'Общая задача MVP')
+  const targetNeighbor = memberCli<BoardTask>('tasks:create', target.id, targetDoing.id, 'Задача проверки')
+  cli<BoardTask>('tasks:place', source.id, task.id, target.id, targetTodo.id)
+
+  await page.getByRole('link', { name: 'Открыть доску' }).click()
+  const card = page.getByRole('article').filter({ has: page.getByText('ID ' + task.id, { exact: true }) })
+  await card.getByRole('button', { name: /Редактировать задачу/ }).click()
+  const name = 'Общая задача MVP — уточнена'
+  const description = 'Обновлено на доске проверки'
+  await card.getByLabel('Название задачи').fill(name)
+  await card.getByLabel('Описание задачи').fill(description)
+  await card.getByRole('button', { name: 'Сохранить задачу' }).click()
+  await expect(card.getByRole('heading', { name, exact: true })).toBeVisible()
+
+  await card.getByRole('button', { name: /Переместить задачу/ }).click()
+  const move = card.getByRole('form', { name: 'Перемещение задачи' })
+  await move.getByLabel('Колонка').selectOption(String(targetDoing.id))
+  await move.getByLabel('Позиция').selectOption(String(targetNeighbor.id))
+  await move.getByRole('button', { name: 'Переместить', exact: true }).click()
+  const titles = (view: Page, section: string) => view.getByRole('region', { name: section, exact: true })
+    .getByRole('heading', { level: 4 })
+  await expect(titles(page, targetDoing.name)).toHaveText([name, targetNeighbor.name])
+
+  const sourceBefore = cli<ProjectBoard>('projects:board', source.id)
+  const targetBefore = memberCli<ProjectBoard>('projects:board', target.id)
+  expect(sourceBefore.sections[0].tasks).toEqual([sourceNeighbor, { ...task, name, description }])
+  expect(targetBefore.sections[0].tasks).toEqual([])
+  expect(targetBefore.sections[1].tasks).toEqual([
+    { ...task, name, description, sectionId: targetDoing.id, position: 0 },
+    { ...targetNeighbor, position: 1 },
+  ])
+  const sourceMembers = cli<ProjectMember[]>('projects:members:list', source.id)
+  const targetMembers = memberCli<ProjectMember[]>('projects:members:list', target.id)
+  expect(sourceMembers).toContainEqual({ ...member, role: 'member' })
+  expect(targetMembers).toContainEqual({ ...owner, role: 'member' })
+
+  const restartedUrl = await test.step('пересоздаёт контейнеры Compose с сохранением тома', () => {
+    standCompose('down')
+    standCompose('up', '--detach', '--wait', '--wait-timeout', '90', '--no-build')
+    return new URL('http://' + standCompose('port', 'frontend', '80'))
+  })
+
+  const restartedApiUrl = new URL('api', restartedUrl).href
+  const ownerAfter = cliClient(process.env.STASIS_E2E_TOKEN, restartedApiUrl)
+  const memberAfter = cliClient(memberToken, restartedApiUrl)
+  expect(ownerAfter('whoami')).toEqual(owner)
+  expect(memberAfter('whoami')).toEqual(member)
+  expect(ownerAfter('projects:show', source.id)).toEqual(source)
+  expect(memberAfter('projects:show', target.id)).toEqual(target)
+  expect(ownerAfter('projects:members:list', source.id)).toEqual(sourceMembers)
+  expect(memberAfter('projects:members:list', target.id)).toEqual(targetMembers)
+  expect(ownerAfter('projects:board', source.id)).toEqual(sourceBefore)
+  expect(memberAfter('projects:board', target.id)).toEqual(targetBefore)
+
+  const reopened = await browser.newPage({ baseURL: restartedUrl.href })
+  try {
+    await signIn(reopened, ownerLogin, boardPath(source))
+    await expect(titles(reopened, sourceTodo.name)).toHaveText([sourceNeighbor.name, name])
+    await expect(reopened.getByText(description, { exact: true })).toBeVisible()
+    await reopened.goto(boardPath(target))
+    await expect(titles(reopened, targetDoing.name)).toHaveText([name, targetNeighbor.name])
+    await expect(reopened.getByText(description, { exact: true })).toBeVisible()
+  } finally {
+    await reopened.close()
+  }
 })

@@ -23,16 +23,20 @@ $reviewPort = switch ($Stand) {
 $project = if ($isTest) { "$standPrefix-e2e-" + [guid]::NewGuid().ToString('N').Substring(0, 8) } else { "$standPrefix-review" }
 $password = 'stasis-board-demo'
 $variables = @{
+    COMPOSE_PROFILES = $null
     POSTGRES_DB = 'stasis_board'
     POSTGRES_USER = 'stasis_board'
     POSTGRES_PASSWORD = 'stasis-board-postgres'
     STASIS_BOARD_PORT = if ($isTest) { '0' } else { $reviewPort }
     STASIS_E2E_URL = $null
     STASIS_E2E_TOKEN = $null
+    STASIS_E2E_MEMBER_TOKEN = $null
+    STASIS_E2E_COMPOSE_ARGS = $null
     STASIS_E2E_PASSWORD = $password
     STASIS_BROWSER_CHANNEL = $BrowserChannel
 }
-$composeArgs = @('-p', $project, '--env-file', '.env.example', '-f', 'compose.yaml', '-f', 'compose.board-stand.yaml')
+$overlay = if ($isTest) { 'compose.mvp-stand.yaml' } else { 'compose.board-stand.yaml' }
+$composeArgs = @('-p', $project, '--env-file', '.env.example', '-f', 'compose.yaml', '-f', $overlay)
 
 function Invoke-StandCompose {
     & docker compose @composeArgs @args
@@ -41,12 +45,20 @@ function Invoke-StandCompose {
     }
 }
 
+function Set-StandVariable($name, $value) {
+    if ($null -eq $value) {
+        [Environment]::SetEnvironmentVariable($name, [NullString]::Value, 'Process')
+        return
+    }
+    [Environment]::SetEnvironmentVariable($name, $value, 'Process')
+}
+
 $previous = @{}
 Push-Location (Join-Path $PSScriptRoot '..')
 try {
     foreach ($name in $variables.Keys) {
         $previous[$name] = [Environment]::GetEnvironmentVariable($name, 'Process')
-        [Environment]::SetEnvironmentVariable($name, $variables[$name], 'Process')
+        Set-StandVariable $name $variables[$name]
     }
 
     if ($Action -eq 'Stop') {
@@ -78,21 +90,23 @@ try {
 
         $env:STASIS_E2E_URL = "http://$address/"
         $env:STASIS_E2E_TOKEN = (Invoke-StandCompose exec -T backend php bin/console stasis:token:issue board-owner --no-interaction).Trim()
-        if ($env:STASIS_E2E_TOKEN -notmatch '^[0-9a-f]{64}$') {
+        $env:STASIS_E2E_MEMBER_TOKEN = (Invoke-StandCompose exec -T backend php bin/console stasis:token:issue board-member --no-interaction).Trim()
+        if ($env:STASIS_E2E_TOKEN -notmatch '^[0-9a-f]{64}$' -or $env:STASIS_E2E_MEMBER_TOKEN -notmatch '^[0-9a-f]{64}$') {
             throw 'The test account token could not be issued.'
         }
+        $env:STASIS_E2E_COMPOSE_ARGS = ConvertTo-Json -InputObject $composeArgs -Compress
         & npm --prefix frontend run test:e2e
         if ($LASTEXITCODE -ne 0) {
             throw 'The board end-to-end test failed.'
         }
     } finally {
         if ($isTest) {
-            Invoke-StandCompose down
+            Invoke-StandCompose down --volumes
         }
     }
 } finally {
     foreach ($name in $previous.Keys) {
-        [Environment]::SetEnvironmentVariable($name, $previous[$name], 'Process')
+        Set-StandVariable $name $previous[$name]
     }
     Pop-Location
 }

@@ -119,7 +119,7 @@ php cli/stasis projects:board $other.id --json
 
 ## Автоматическая проверка
 
-Тест запускает Chromium. С установленным Chrome можно передать `-BrowserChannel chrome` и пропустить установку Chromium. Стенд теста удаляется по завершении.
+Тест запускает Chromium. С установленным Chrome можно передать `-BrowserChannel chrome` и пропустить установку Chromium. Один сценарий пересоздаёт контейнеры через `docker compose down` и `up`, затем сверяет общую задачу и порядок на обеих досках через CLI и браузер. Для сохранения данных между запусками стенд использует собственный именованный том. По завершении скрипт удаляет стенд вместе с этим томом.
 
 ```powershell
 composer --working-dir=cli install --no-interaction

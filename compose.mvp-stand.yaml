@@ -1,0 +1,4 @@
+services:
+  frontend:
+    ports: !override
+      - "127.0.0.1:${STASIS_BOARD_PORT:?Set the MVP stand port}:80"
