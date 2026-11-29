@@ -16,7 +16,8 @@ const description = ref(props.initial?.description ?? '')
 const nameLimit = 255
 const changes = computed(() => {
   const fields: Partial<ProjectFields> = {}
-  if (name.value.trim() !== props.initial?.name) fields.name = name.value.trim()
+  const nextName = name.value === props.initial?.name ? name.value : name.value.trim()
+  if (nextName !== props.initial?.name) fields.name = nextName
   if (props.task && description.value !== (props.initial?.description ?? '')) fields.description = description.value
   return fields
 })
