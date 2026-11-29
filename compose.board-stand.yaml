@@ -1,0 +1,11 @@
+services:
+  postgres:
+    volumes: !reset []
+    tmpfs:
+      - /var/lib/postgresql/data
+
+  frontend:
+    ports: !override
+      - "127.0.0.1:${STASIS_BOARD_PORT:?Set the board stand port}:80"
+
+volumes: !reset {}

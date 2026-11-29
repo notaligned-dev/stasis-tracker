@@ -1,6 +1,6 @@
 # Stasis Tracker
 
-Stasis Tracker — закрытый локальный таск-менеджер для личной работы и небольшой команды. Оператор создаёт учётные записи и управляет их персональными токенами. Пользователи могут создавать проекты и открывать доступные им проекты. Владелец редактирует название и описание и управляет составом. Участники видят общую информацию и состав. Эти операции доступны в браузере и через CLI. Подробнее в [матрице прав проекта](docs/project-access.md).
+Stasis Tracker — закрытый локальный таск-менеджер для личной работы и небольшой команды. Оператор создаёт учётные записи и управляет их персональными токенами. Владелец проекта управляет общей информацией, составом и колонками. Участники открывают доску, создают и редактируют задачи. Эти операции доступны в браузере и через CLI. Подробнее в [матрице прав проекта](docs/project-access.md).
 
 ## Требования
 
@@ -70,6 +70,17 @@ php cli/stasis projects:members:list 1 --json --no-interaction
 php cli/stasis projects:members:remove 1 2 --json --no-interaction
 ```
 
+У каждого проекта своя доска со стартовыми колонками «К работе», «В работе» и «Готово». Откройте её со страницы проекта в браузере или командой `projects:board`. Подставьте ID проекта из `projects:list`, ID колонки из `sections[].id` доски и ID задачи из ответа на её создание. Числа ниже приведены для примера.
+
+```sh
+php cli/stasis projects:board 1 --json
+php cli/stasis projects:sections:create 1 "Ревью" --json
+php cli/stasis projects:sections:rename 1 4 "Проверка" --json
+php cli/stasis tasks:create 1 4 "Собрать прототип" --description="Черновик сцены" --json
+php cli/stasis tasks:show 1 9 --json
+php cli/stasis tasks:update 1 9 --name="Собрать играбельный прототип" --json
+```
+
 У учётной записи один действующий токен. Повторная выдача заменяет его. Чтобы отозвать токен, выполните команду от имени оператора.
 
 ```sh
@@ -90,6 +101,7 @@ docker compose run --build --rm backend-test php bin/phpunit
 php cli/tests/whoami.php
 php cli/tests/projects.php
 php cli/tests/members.php
+php cli/tests/board.php
 ```
 
 ```sh
@@ -98,6 +110,8 @@ npm --prefix frontend test
 npm --prefix frontend run typecheck
 npm --prefix frontend run build
 ```
+
+Сквозной тест CLI → браузер → CLI запускается на временном стенде. Команды приведены в [инструкции по проверке доски](docs/board-acceptance.md).
 
 ## Остановка
 
