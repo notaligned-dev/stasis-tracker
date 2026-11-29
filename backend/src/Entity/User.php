@@ -34,6 +34,11 @@ class User implements UserInterface, PasswordAuthenticatedUserInterface
         return $this->id;
     }
 
+    public static function isValidLogin(string $login): bool
+    {
+        return 1 === preg_match('/\A[^\s\p{C}\p{Z}]{1,64}\z/u', $login);
+    }
+
     public function getUserIdentifier(): string
     {
         return $this->login;

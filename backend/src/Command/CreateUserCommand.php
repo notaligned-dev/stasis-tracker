@@ -34,7 +34,7 @@ final class CreateUserCommand extends Command
     {
         $io = new SymfonyStyle($input, $output);
         $login = trim($input->getArgument('login'));
-        if (1 !== preg_match('/\A[^\s\p{C}\p{Z}]{1,64}\z/u', $login)) {
+        if (!User::isValidLogin($login)) {
             $io->error('Укажите логин длиной от 1 до 64 символов без пробелов и управляющих символов.');
 
             return Command::INVALID;

@@ -2,6 +2,8 @@
 
 namespace App\Entity;
 
+use Doctrine\Common\Collections\ArrayCollection;
+use Doctrine\Common\Collections\Collection;
 use Doctrine\ORM\Mapping as ORM;
 
 #[ORM\Entity]
@@ -15,6 +17,14 @@ class Project
     #[ORM\Column]
     private ?int $id = null;
 
+    /** @var Collection<int, User> */
+    #[ORM\ManyToMany(targetEntity: User::class)]
+    #[ORM\JoinTable(name: 'project_member')]
+    #[ORM\JoinColumn(name: 'project_id', nullable: false, onDelete: 'CASCADE')]
+    #[ORM\InverseJoinColumn(name: 'user_id', nullable: false, onDelete: 'CASCADE')]
+    #[ORM\OrderBy(['id' => 'ASC'])]
+    private Collection $members;
+
     public function __construct(
         #[ORM\ManyToOne]
         #[ORM\JoinColumn(nullable: false)]
@@ -24,6 +34,7 @@ class Project
         #[ORM\Column(type: 'text')]
         private string $description,
     ) {
+        $this->members = new ArrayCollection();
     }
 
     public function updateDetails(?string $name, ?string $description): void
@@ -40,6 +51,17 @@ class Project
     public function getOwnerId(): ?int
     {
         return $this->owner->getId();
+    }
+
+    public function getOwner(): User
+    {
+        return $this->owner;
+    }
+
+    /** @return iterable<User> */
+    public function getMembers(): iterable
+    {
+        return $this->members;
     }
 
     public function getName(): string

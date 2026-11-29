@@ -43,9 +43,9 @@ final class ProjectController
             return $this->respond(['error' => 'unauthenticated'], Response::HTTP_UNAUTHORIZED);
         }
 
-        $projectId = $this->projectId($id);
+        $projectId = $this->positiveId($id);
 
-        return $this->projectResponse(null === $projectId ? null : $this->projects->findOwnedBy($user, $projectId));
+        return $this->projectResponse(null === $projectId ? null : $this->projects->findVisibleTo($user, $projectId));
     }
 
     #[Route('', methods: ['POST'])]
@@ -77,12 +77,95 @@ final class ProjectController
             return $this->respond(['error' => 'invalid_project'], Response::HTTP_BAD_REQUEST);
         }
 
-        $projectId = $this->projectId($id);
+        $projectId = $this->positiveId($id);
         if (null === $projectId) {
             return $this->projectResponse(null);
         }
 
         return $this->projectResponse($this->projects->update($user, $projectId, $fields['name'] ?? null, $fields['description'] ?? null));
+    }
+
+    #[Route('/{id}/members', requirements: ['id' => '\d+'], methods: ['GET'])]
+    public function members(#[CurrentUser] ?User $user, string $id): JsonResponse
+    {
+        if (null === $user) {
+            return $this->respond(['error' => 'unauthenticated'], Response::HTTP_UNAUTHORIZED);
+        }
+
+        $projectId = $this->positiveId($id);
+        $project = null === $projectId ? null : $this->projects->findVisibleTo($user, $projectId);
+        if (null === $project) {
+            return $this->projectNotFound();
+        }
+
+        $members = [$this->memberData($project->getOwner(), 'owner')];
+        foreach ($project->getMembers() as $member) {
+            $members[] = $this->memberData($member, 'member');
+        }
+
+        return $this->respond($members);
+    }
+
+    #[Route('/{id}/members', requirements: ['id' => '\d+'], methods: ['POST'])]
+    public function addMember(#[CurrentUser] ?User $user, string $id, Request $request): JsonResponse
+    {
+        if ($denied = $this->denyWrite($user, $request)) {
+            return $denied;
+        }
+
+        $project = $this->ownedProject($user, $id);
+        if (null === $project) {
+            return $this->projectNotFound();
+        }
+
+        $payload = json_decode($request->getContent());
+        if (!$payload instanceof \stdClass || ['login'] !== array_keys(get_object_vars($payload))
+            || !is_string($payload->login) || !User::isValidLogin($payload->login)) {
+            return $this->respond(['error' => 'invalid_project_member'], Response::HTTP_BAD_REQUEST);
+        }
+
+        $member = $this->projects->findAccountByLogin($payload->login);
+        if (null === $member) {
+            return $this->respond(['error' => 'user_not_found'], Response::HTTP_NOT_FOUND);
+        }
+        if ($member->getId() === $project->getOwnerId()) {
+            return $this->respond(['error' => 'project_owner'], Response::HTTP_CONFLICT);
+        }
+
+        $this->projects->addMember($project, $member);
+
+        return $this->respond($this->memberData($member, 'member'));
+    }
+
+    #[Route('/{id}/members/{userId}', requirements: ['id' => '\d+', 'userId' => '\d+'], methods: ['DELETE'])]
+    public function removeMember(#[CurrentUser] ?User $user, string $id, string $userId, Request $request): JsonResponse
+    {
+        if ($denied = $this->denyWrite($user, $request)) {
+            return $denied;
+        }
+
+        $project = $this->ownedProject($user, $id);
+        if (null === $project) {
+            return $this->projectNotFound();
+        }
+        $memberId = $this->positiveId($userId);
+        if (null === $memberId) {
+            return $this->respond(['error' => 'invalid_project_member'], Response::HTTP_BAD_REQUEST);
+        }
+        if ($memberId === $project->getOwnerId()) {
+            return $this->respond(['error' => 'project_owner'], Response::HTTP_CONFLICT);
+        }
+
+        $this->projects->removeMember($project, $memberId);
+
+        return $this->respond(['id' => $memberId]);
+    }
+
+    private function ownedProject(User $user, string $id): ?Project
+    {
+        $projectId = $this->positiveId($id);
+
+        return null === $projectId ? null : $this->projects->findOwnedBy($user, $projectId);
     }
 
     private function denyWrite(?User $user, Request $request): ?JsonResponse
@@ -129,7 +212,7 @@ final class ProjectController
         return [] === $fields ? null : $fields;
     }
 
-    private function projectId(string $id): ?int
+    private function positiveId(string $id): ?int
     {
         $id = filter_var($id, FILTER_VALIDATE_INT, ['options' => ['min_range' => 1, 'max_range' => 2147483647]]);
 
@@ -139,8 +222,18 @@ final class ProjectController
     private function projectResponse(?Project $project): JsonResponse
     {
         return null === $project
-            ? $this->respond(['error' => 'project_not_found'], Response::HTTP_NOT_FOUND)
+            ? $this->projectNotFound()
             : $this->respond($this->projectData($project));
+    }
+
+    private function projectNotFound(): JsonResponse
+    {
+        return $this->respond(['error' => 'project_not_found'], Response::HTTP_NOT_FOUND);
+    }
+
+    private function memberData(User $user, string $role): array
+    {
+        return ['id' => $user->getId(), 'login' => $user->getUserIdentifier(), 'role' => $role];
     }
 
     private function projectData(Project $project): array
