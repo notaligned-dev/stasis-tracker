@@ -21,12 +21,18 @@ const saving = ref(false)
 const saveError = ref('')
 const saved = ref(false)
 const nameLimit = 255
-const nameLength = computed(() => Array.from(name.value.trim()).length)
-const unchanged = computed(() => project.value !== null
-  && name.value.trim() === project.value.name
-  && description.value === project.value.description)
-const canSave = computed(() => !saving.value && !unchanged.value
-  && nameLength.value > 0 && nameLength.value <= nameLimit)
+const changes = computed<Partial<ProjectFields>>(() => {
+  const original = project.value
+  const nextName = name.value === original?.name ? name.value : name.value.trim()
+  const fields: Partial<ProjectFields> = {}
+  if (nextName !== original?.name) fields.name = nextName
+  if (description.value !== original?.description) fields.description = description.value
+  return fields
+})
+const nameLength = computed(() => Array.from(changes.value.name ?? '').length)
+const canSave = computed(() => !saving.value
+  && Object.keys(changes.value).length > 0
+  && (changes.value.name === undefined || (nameLength.value > 0 && nameLength.value <= nameLimit)))
 
 function fillForm(value?: Project) {
   name.value = value?.name ?? ''
@@ -63,16 +69,11 @@ async function save() {
     return
   }
 
-  const updatedName = name.value.trim()
-  const changes: Partial<ProjectFields> = {}
-  if (updatedName !== project.value?.name) changes.name = updatedName
-  if (description.value !== project.value?.description) changes.description = description.value
-
   saving.value = true
   saveError.value = ''
   saved.value = false
   try {
-    const result = await saveProject(changes, projectId)
+    const result = await saveProject(changes.value, projectId)
     if (isDetail) {
       project.value = result
       fillForm(result)
