@@ -4,14 +4,22 @@ param(
     [ValidateSet('board-owner', 'board-member', 'board-outsider')]
     [string]$Login = 'board-owner',
     [string]$BrowserChannel,
-    [ValidateSet('Board', 'Placement')]
+    [ValidateSet('Board', 'Placement', 'Order')]
     [string]$Stand = 'Board'
 )
 
 $ErrorActionPreference = 'Stop'
 $isTest = $Action -eq 'Test'
-$standPrefix = if ($Stand -eq 'Placement') { 'stasis-placement' } else { 'stasis-board' }
-$reviewPort = if ($Stand -eq 'Placement') { '8089' } else { '8088' }
+$standPrefix = switch ($Stand) {
+    'Order' { 'stasis-order' }
+    'Placement' { 'stasis-placement' }
+    'Board' { 'stasis-board' }
+}
+$reviewPort = switch ($Stand) {
+    'Order' { '8090' }
+    'Placement' { '8089' }
+    'Board' { '8088' }
+}
 $project = if ($isTest) { "$standPrefix-e2e-" + [guid]::NewGuid().ToString('N').Substring(0, 8) } else { "$standPrefix-review" }
 $password = 'stasis-board-demo'
 $variables = @{

@@ -83,6 +83,40 @@ php cli/stasis projects:members:remove $target.id $member.id --json --no-interac
 
 Используйте `.\tools\board-stand.ps1 -Stand Placement -Action Stop` после приёмки. База стенда хранится в памяти до его остановки.
 
+## Перемещение и порядок
+
+[Стенд перемещения](http://127.0.0.1:8090/) использует Docker-проект `stasis-order-review`. На свежем стенде выполните команды ниже, чтобы подготовить две доски. Если стенд уже запущен, подключите CLI по тому же адресу и получите подготовленные ID через `projects:list` и `projects:board`.
+
+```powershell
+.\tools\board-stand.ps1 -Stand Order -Action Start
+$env:STASIS_API_URL = 'http://127.0.0.1:8090/api'
+$env:STASIS_TOKEN = .\tools\board-stand.ps1 -Stand Order -Action Token
+$source = php cli/stasis projects:create 'Порядок карточек' --json | ConvertFrom-Json
+$other = php cli/stasis projects:create 'Вторая доска' --json | ConvertFrom-Json
+php cli/stasis projects:members:add $source.id board-member --json
+php cli/stasis projects:members:add $other.id board-member --json
+$todo, $doing, $done = (php cli/stasis projects:board $source.id --json | ConvertFrom-Json).sections
+$otherColumn = (php cli/stasis projects:board $other.id --json | ConvertFrom-Json).sections[1]
+$first = php cli/stasis tasks:create $source.id $todo.id 'Первая' --json | ConvertFrom-Json
+$second = php cli/stasis tasks:create $source.id $todo.id 'Вторая' --json | ConvertFrom-Json
+php cli/stasis tasks:create $source.id $todo.id 'Третья' --json
+php cli/stasis tasks:create $other.id $otherColumn.id 'Соседняя' --json
+php cli/stasis tasks:place $source.id $first.id $other.id $otherColumn.id --json
+php cli/stasis projects:list --json
+php cli/stasis projects:board $source.id --json
+php cli/stasis projects:board $other.id --json
+```
+
+Временный пароль для `board-owner`, `board-member` и `board-outsider` — `stasis-board-demo`. Для CLI от имени участника выдайте ему токен командой `.\tools\board-stand.ps1 -Stand Order -Action Token -Login board-member` и сохраните ответ в `STASIS_TOKEN`.
+
+1. Войдите как `board-member`, откройте «Порядок карточек» и перетащите «Третью» на «Первую». Перезагрузите страницу и проверьте порядок «Третья», «Первая», «Вторая».
+2. Откройте на «Первой» действие «Переместить». Выберите «Готово» и «В конец колонки». После сохранения и перезагрузки «Первая» должна остаться в колонке «Готово».
+3. Выполните через CLI `php cli/stasis tasks:move $source.id $second.id $done.id --before=$($first.id) --json`. После перезагрузки «Вторая» должна быть перед «Первой». На «Второй доске» проверьте, что «Первая» осталась после «Соседней».
+4. Откройте действие «Переместить» на «Третьей» и выберите позицию перед «Первой» в «Готово». До сохранения выполните `php cli/stasis tasks:move $source.id $first.id $doing.id --json`. При сохранении браузер покажет, что позиция недоступна, и загрузит фактический порядок.
+5. Войдите в отдельной сессии как `board-outsider` и откройте ту же ссылку на доску. Должно появиться сообщение «Проект недоступен».
+
+После приёмки остановите этот стенд командой `.\tools\board-stand.ps1 -Stand Order -Action Stop` и удалите временные переменные терминала. База стенда хранится в памяти до его остановки.
+
 ## Автоматическая проверка
 
 Тест запускает Chromium. С установленным Chrome можно передать `-BrowserChannel chrome` и пропустить установку Chromium. Стенд теста удаляется по завершении.
@@ -91,5 +125,5 @@ php cli/stasis projects:members:remove $target.id $member.id --json --no-interac
 composer --working-dir=cli install --no-interaction
 npm --prefix frontend ci
 npm --prefix frontend exec -- playwright install chromium
-.\tools\board-stand.ps1 -Stand Placement -Action Test
+.\tools\board-stand.ps1 -Stand Order -Action Test
 ```
