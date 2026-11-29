@@ -1,5 +1,6 @@
 <script setup lang="ts">
-import { onMounted, ref } from 'vue'
+import { onMounted, onUnmounted, ref } from 'vue'
+import ProjectsPage from './ProjectsPage.vue'
 
 type User = { id: number; login: string }
 
@@ -86,11 +87,28 @@ async function signOut() {
   }
 }
 
-onMounted(checkSession)
+function sessionExpired() {
+  user.value = null
+  error.value = 'Сессия завершилась. Войдите снова.'
+}
+
+function restoreSession(event: PageTransitionEvent) {
+  if (event.persisted) {
+    user.value = null
+    sessionReady.value = false
+    void checkSession()
+  }
+}
+
+onMounted(() => {
+  window.addEventListener('pageshow', restoreSession)
+  void checkSession()
+})
+onUnmounted(() => window.removeEventListener('pageshow', restoreSession))
 </script>
 
 <template>
-  <main>
+  <main :class="{ 'signed-in': user }">
     <h1>Stasis Tracker</h1>
 
     <p v-if="error" role="alert">{{ error }}</p>
@@ -101,8 +119,11 @@ onMounted(checkSession)
     </template>
 
     <template v-else-if="user">
-      <p>Вы вошли как <strong>{{ user.login }}</strong>.</p>
-      <button type="button" :disabled="pending" @click="signOut">Выйти</button>
+      <div class="account">
+        <p>Вы вошли как <strong>{{ user.login }}</strong>.</p>
+        <button type="button" :disabled="pending" @click="signOut">Выйти</button>
+      </div>
+      <ProjectsPage :key="user.id" @unauthenticated="sessionExpired" />
     </template>
 
     <form v-else @submit.prevent="signIn">
@@ -137,12 +158,26 @@ main {
   padding: 0 1rem;
 }
 
+main.signed-in {
+  max-width: 44rem;
+  margin-top: 2rem;
+}
+
+.account {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+}
+
 form {
   display: grid;
   gap: 0.75rem;
 }
 
 input,
+textarea,
 button {
   padding: 0.5rem 0.75rem;
   font: inherit;

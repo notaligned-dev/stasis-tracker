@@ -4,7 +4,10 @@ import { flushPromises, mount } from '@vue/test-utils'
 import { afterEach, expect, it, vi } from 'vitest'
 import App from './App.vue'
 
-afterEach(() => vi.unstubAllGlobals())
+afterEach(() => {
+  vi.unstubAllGlobals()
+  window.history.replaceState({}, '', '/')
+})
 
 it('shows a clear error when the credentials are rejected', async () => {
   const fetch = vi.fn()
@@ -28,5 +31,104 @@ it('shows a clear error when the credentials are rejected', async () => {
     '/api/auth/csrf',
     '/api/auth/login',
   ])
+  wrapper.unmount()
+})
+
+const account = { id: 7, login: 'operator' }
+const project = { id: 42, name: 'Локальный проект', description: 'Исходное описание', ownerId: account.id }
+
+it('shows an empty project list and adds a project through the session', async () => {
+  const fetch = vi.fn()
+    .mockResolvedValueOnce(Response.json(account))
+    .mockResolvedValueOnce(Response.json([]))
+    .mockResolvedValueOnce(Response.json({ projects: 'project-token' }))
+    .mockResolvedValueOnce(Response.json(project, { status: 201 }))
+  vi.stubGlobal('fetch', fetch)
+
+  const wrapper = mount(App)
+  await flushPromises()
+  expect(wrapper.text()).toContain('У вас пока нет проектов.')
+  await wrapper.get('input[name="name"]').setValue(project.name)
+  await wrapper.get('textarea[name="description"]').setValue(project.description)
+  await wrapper.get('form').trigger('submit')
+  await flushPromises()
+
+  expect(wrapper.get('a[href="/projects/42"]').text()).toBe(project.name)
+  expect(wrapper.text()).not.toContain('У вас пока нет проектов.')
+  expect(fetch.mock.calls[3]).toEqual([
+    '/api/projects',
+    {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': 'project-token' },
+      body: JSON.stringify({ name: project.name, description: project.description }),
+    },
+  ])
+  wrapper.unmount()
+})
+
+it('opens the project URL and saves only the changed fields', async () => {
+  window.history.replaceState({}, '', '/projects/42')
+  const updated = { ...project, description: 'Изменено в веб-интерфейсе' }
+  const fetch = vi.fn()
+    .mockResolvedValueOnce(Response.json(account))
+    .mockResolvedValueOnce(Response.json(project))
+    .mockResolvedValueOnce(Response.json({ projects: 'project-token' }))
+    .mockResolvedValueOnce(Response.json(updated))
+  vi.stubGlobal('fetch', fetch)
+
+  const wrapper = mount(App)
+  await flushPromises()
+  expect(wrapper.get('h2').text()).toBe(project.name)
+  const description = wrapper.get<HTMLTextAreaElement>('textarea[name="description"]')
+  expect(description.element.value).toBe(project.description)
+  await description.setValue(updated.description)
+  await wrapper.get('form').trigger('submit')
+  await flushPromises()
+
+  expect(wrapper.text()).toContain('Изменения сохранены.')
+  expect(fetch.mock.calls[1]).toEqual(['/api/projects/42'])
+  expect(fetch.mock.calls[3]).toEqual([
+    '/api/projects/42',
+    {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': 'project-token' },
+      body: JSON.stringify({ description: updated.description }),
+    },
+  ])
+  wrapper.unmount()
+})
+
+it('shows the same unavailable project screen for a missing or private project', async () => {
+  window.history.replaceState({}, '', '/projects/42')
+  const fetch = vi.fn()
+    .mockResolvedValueOnce(Response.json(account))
+    .mockResolvedValueOnce(Response.json({ error: 'project_not_found' }, { status: 404 }))
+  vi.stubGlobal('fetch', fetch)
+
+  const wrapper = mount(App)
+  await flushPromises()
+  expect(wrapper.get('[role="alert"]').text()).toBe('Проект недоступен.')
+  expect(wrapper.find('form').exists()).toBe(false)
+  expect(wrapper.find('a[href="/"]').exists()).toBe(true)
+  wrapper.unmount()
+})
+
+it('clears private data when a page is restored after the session ends', async () => {
+  window.history.replaceState({}, '', '/projects/42')
+  const fetch = vi.fn()
+    .mockResolvedValueOnce(Response.json(account))
+    .mockResolvedValueOnce(Response.json(project))
+    .mockResolvedValueOnce(Response.json({ error: 'unauthenticated' }, { status: 401 }))
+  vi.stubGlobal('fetch', fetch)
+
+  const wrapper = mount(App)
+  await flushPromises()
+  expect(wrapper.get('h2').text()).toBe(project.name)
+  window.dispatchEvent(Object.assign(new Event('pageshow'), { persisted: true }))
+  await flushPromises()
+
+  expect(wrapper.find('h2').exists()).toBe(false)
+  expect(wrapper.find('textarea').exists()).toBe(false)
+  expect(wrapper.find('input[autocomplete="username"]').exists()).toBe(true)
   wrapper.unmount()
 })
