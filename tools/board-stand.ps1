@@ -3,18 +3,22 @@ param(
     [string]$Action = 'Test',
     [ValidateSet('board-owner', 'board-member', 'board-outsider')]
     [string]$Login = 'board-owner',
-    [string]$BrowserChannel
+    [string]$BrowserChannel,
+    [ValidateSet('Board', 'Placement')]
+    [string]$Stand = 'Board'
 )
 
 $ErrorActionPreference = 'Stop'
 $isTest = $Action -eq 'Test'
-$project = if ($isTest) { 'stasis-board-e2e-' + [guid]::NewGuid().ToString('N').Substring(0, 8) } else { 'stasis-board-review' }
+$standPrefix = if ($Stand -eq 'Placement') { 'stasis-placement' } else { 'stasis-board' }
+$reviewPort = if ($Stand -eq 'Placement') { '8089' } else { '8088' }
+$project = if ($isTest) { "$standPrefix-e2e-" + [guid]::NewGuid().ToString('N').Substring(0, 8) } else { "$standPrefix-review" }
 $password = 'stasis-board-demo'
 $variables = @{
     POSTGRES_DB = 'stasis_board'
     POSTGRES_USER = 'stasis_board'
     POSTGRES_PASSWORD = 'stasis-board-postgres'
-    STASIS_BOARD_PORT = if ($isTest) { '0' } else { '8088' }
+    STASIS_BOARD_PORT = if ($isTest) { '0' } else { $reviewPort }
     STASIS_E2E_URL = $null
     STASIS_E2E_TOKEN = $null
     STASIS_E2E_PASSWORD = $password
@@ -46,7 +50,7 @@ try {
         return
     }
     if (!$isTest -and (Invoke-StandCompose ps --all --quiet)) {
-        throw 'The review stand already exists at http://127.0.0.1:8088/. Use -Action Stop before a fresh start.'
+        throw "The review stand already exists at http://127.0.0.1:${reviewPort}/. Use -Action Stop for the same stand before a fresh start."
     }
 
     try {

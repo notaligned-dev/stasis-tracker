@@ -48,6 +48,41 @@ php cli/stasis projects:members:add $projectId board-member --json --no-interact
 Remove-Item Env:STASIS_API_URL, Env:STASIS_TOKEN
 ```
 
+## Одна задача на двух досках
+
+Для этой проверки используйте отдельный Docker-проект `stasis-placement-review` на порту 8089. Если стенд уже запущен, используйте его с текущими данными.
+
+```powershell
+.\tools\board-stand.ps1 -Stand Placement -Action Start
+$env:STASIS_API_URL = 'http://127.0.0.1:8089/api'
+$env:STASIS_TOKEN = .\tools\board-stand.ps1 -Stand Placement -Action Token
+$source = php cli/stasis projects:create "Исходная доска" --json --no-interaction | ConvertFrom-Json
+$target = php cli/stasis projects:create "Целевая доска" --json --no-interaction | ConvertFrom-Json
+$hidden = php cli/stasis projects:create "Закрытая доска" --json --no-interaction | ConvertFrom-Json
+$sourceBoard = php cli/stasis projects:board $source.id --json --no-interaction | ConvertFrom-Json
+$targetBoard = php cli/stasis projects:board $target.id --json --no-interaction | ConvertFrom-Json
+$hiddenBoard = php cli/stasis projects:board $hidden.id --json --no-interaction | ConvertFrom-Json
+$task = php cli/stasis tasks:create $source.id $sourceBoard.sections[0].id "Общая задача" --description="Черновик" --json --no-interaction | ConvertFrom-Json
+$member = php cli/stasis projects:members:add $source.id board-member --json --no-interaction | ConvertFrom-Json
+php cli/stasis projects:members:add $target.id board-member --json --no-interaction
+php cli/stasis tasks:place $source.id $task.id $hidden.id $hiddenBoard.sections[0].id --json --no-interaction
+```
+
+1. Войдите на [стенде размещений](http://127.0.0.1:8089/) как `board-member` с паролем `stasis-board-demo`. На исходной доске нажмите на карточке «Добавить в другой проект». В списке должна быть «Целевая доска». «Закрытая доска» доступна владельцу.
+2. Добавьте задачу в колонку «В работе» целевой доски. ID в обеих карточках совпадает. Попытка повторить добавление сообщает, что задача уже есть на выбранной доске.
+3. Измените описание на целевой доске и откройте исходную. На ней видно новое описание в исходной колонке.
+4. На целевой доске нажмите «Убрать с доски» и подтвердите. На исходной карточка сохраняет ID и описание. Попытка убрать исходное размещение сообщает, что должна остаться другая доступная доска с этой задачей.
+
+Тем же CLI можно восстановить целевую карточку, проверить её JSON и отозвать доступ участника. После обновления страницы целевая доска недоступна участнику, исходная остаётся доступна.
+
+```powershell
+php cli/stasis tasks:place $source.id $task.id $target.id $targetBoard.sections[1].id --json --no-interaction
+php cli/stasis tasks:show $target.id $task.id --json --no-interaction
+php cli/stasis projects:members:remove $target.id $member.id --json --no-interaction
+```
+
+Используйте `.\tools\board-stand.ps1 -Stand Placement -Action Stop` после приёмки. База стенда хранится в памяти до его остановки.
+
 ## Автоматическая проверка
 
 Тест запускает Chromium. С установленным Chrome можно передать `-BrowserChannel chrome` и пропустить установку Chromium. Стенд теста удаляется по завершении.
@@ -56,5 +91,5 @@ Remove-Item Env:STASIS_API_URL, Env:STASIS_TOKEN
 composer --working-dir=cli install --no-interaction
 npm --prefix frontend ci
 npm --prefix frontend exec -- playwright install chromium
-.\tools\board-stand.ps1 -Action Test
+.\tools\board-stand.ps1 -Stand Placement -Action Test
 ```
