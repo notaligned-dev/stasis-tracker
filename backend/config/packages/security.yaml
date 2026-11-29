@@ -9,6 +9,13 @@ security:
                 property: login
 
     firewalls:
+        api_token:
+            request_matcher: App\Security\ApiTokenRequestMatcher
+            stateless: true
+            provider: accounts
+            access_token:
+                token_handler: App\Security\PersonalTokenHandler
+
         main:
             lazy: true
             provider: accounts
