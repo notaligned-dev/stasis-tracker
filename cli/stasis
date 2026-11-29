@@ -1,0 +1,18 @@
+#!/usr/bin/env php
+<?php
+
+declare(strict_types=1);
+
+use Stasis\Cli\WhoAmICommand;
+use Symfony\Component\Console\Application;
+
+if (!is_file(__DIR__.'/vendor/autoload.php')) {
+    fwrite(STDERR, 'Установите зависимости CLI командой composer --working-dir=cli install.'.PHP_EOL);
+    exit(1);
+}
+
+require __DIR__.'/vendor/autoload.php';
+
+$application = new Application('stasis');
+$application->addCommand(new WhoAmICommand());
+$application->run();

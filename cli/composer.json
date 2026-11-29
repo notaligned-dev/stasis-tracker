@@ -1,0 +1,22 @@
+{
+    "name": "stasis-tracker/cli",
+    "description": "Command-line client for Stasis Tracker.",
+    "type": "project",
+    "license": "proprietary",
+    "require": {
+        "php": ">=8.2",
+        "ext-curl": "*",
+        "symfony/console": "7.4.*"
+    },
+    "autoload": {
+        "psr-4": {
+            "Stasis\\Cli\\": "src/"
+        }
+    },
+    "config": {
+        "platform": {
+            "php": "8.2.0"
+        },
+        "sort-packages": true
+    }
+}

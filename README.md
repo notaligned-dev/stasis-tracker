@@ -1,10 +1,11 @@
 # Stasis Tracker
 
-Stasis Tracker — закрытый локальный таск-менеджер для личной работы и небольшой команды. Сейчас оператор может создать учётные записи, а пользователи могут войти через браузер, увидеть свой логин и завершить сессию.
+Stasis Tracker — закрытый локальный таск-менеджер для личной работы и небольшой команды. Оператор может создавать учётные записи и управлять их персональными токенами. Пользователи могут войти через браузер, увидеть свой логин, завершить сессию и узнать свой ID через CLI.
 
 ## Требования
 
 - Docker с Compose.
+- PHP 8.2 или новее с расширением `curl` и Composer 2 для CLI.
 - Node.js версии из `frontend/Dockerfile` для запуска тестов веб-клиента вне Docker.
 
 ## Запуск
@@ -21,6 +22,43 @@ docker compose exec backend php bin/console stasis:user:create operator
 
 Откройте [Stasis Tracker](http://127.0.0.1:8080/) и войдите с созданной учётной записью. Проверка готовности API доступна по пути `/api/health` на том же адресе.
 
+## CLI
+
+После запуска приложения и применения миграций установите зависимости клиента из корня репозитория.
+
+```sh
+composer --working-dir=cli install --no-interaction
+```
+
+Оператор выдаёт персональный токен для существующего логина. В примере это `operator`. Команда выдачи печатает токен один раз, а оболочка сразу передаёт его клиенту через `STASIS_TOKEN`. Задайте `STASIS_API_URL` с путём `/api`. При подключении к удалённому серверу используйте HTTPS.
+
+PowerShell
+
+```powershell
+$env:STASIS_API_URL = 'http://127.0.0.1:8080/api'
+$env:STASIS_TOKEN = docker compose exec -T backend php bin/console stasis:token:issue operator --no-interaction
+php cli/stasis whoami --json --no-interaction
+```
+
+Bash
+
+```bash
+export STASIS_API_URL='http://127.0.0.1:8080/api'
+STASIS_TOKEN="$(docker compose exec -T backend php bin/console stasis:token:issue operator --no-interaction)"
+export STASIS_TOKEN
+./cli/stasis whoami --json --no-interaction
+```
+
+`whoami --json` выводит объект с числовым `id` и строковым `login` в stdout. При ошибке команда завершится с ненулевым кодом и выведет сообщение в stderr. Справка доступна через `php cli/stasis whoami --help`.
+
+У учётной записи один действующий токен. Повторная выдача заменяет его. Чтобы отозвать токен, выполните команду от имени оператора.
+
+```sh
+docker compose exec -T backend php bin/console stasis:token:revoke operator --no-interaction
+```
+
+Следующий запрос со старым токеном получит HTTP 401.
+
 ## Тесты
 
 ```sh
@@ -28,6 +66,10 @@ docker compose run --build --rm backend-test php bin/phpunit
 ```
 
 Тесты бэкенда используют отдельную временную базу PostgreSQL.
+
+```sh
+php cli/tests/whoami.php
+```
 
 ```sh
 npm --prefix frontend ci
