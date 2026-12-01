@@ -440,7 +440,7 @@ test('участник меняет порядок мышью и клавиат�
   cli<ProjectMember>('projects:members:add', shared.id, 'board-member')
   const [todo, doing, done] = cli<ProjectBoard>('projects:board', project.id).sections
   const sharedColumn = cli<ProjectBoard>('projects:board', shared.id).sections[1]
-  const first = cli<BoardTask>('tasks:create', project.id, todo.id, 'Первая')
+  const first = cli<BoardTask>('tasks:create', project.id, todo.id, 'Первая', '--description=Описание первой карточки')
   const second = cli<BoardTask>('tasks:create', project.id, todo.id, 'Вторая')
   const third = cli<BoardTask>('tasks:create', project.id, todo.id, 'Третья')
   const other = cli<BoardTask>('tasks:create', shared.id, sharedColumn.id, 'Соседняя')
@@ -458,14 +458,53 @@ test('участник меняет порядок мышью и клавиат�
 
   await page.setViewportSize({ width: 1280, height: 1120 })
   await signIn(page, 'board-member', path)
-  await card(first).getByRole('button', { name: first.name, exact: true }).click()
   const openPanel = page.getByRole('complementary')
+  const closePanel = openPanel.getByRole('button', { name: 'Закрыть' })
+  const firstTitle = card(first).getByRole('button', { name: first.name, exact: true })
+  for (const surface of [card(first).getByText(first.description), card(first).getByText('ID ' + first.id)]) {
+    await surface.click()
+    await expect(openPanel).toHaveAccessibleName(first.name)
+    await closePanel.click()
+  }
+  await card(first).click({ position: { x: 4, y: 4 } })
+  await expect(openPanel).toHaveAccessibleName(first.name)
+  await closePanel.click()
+  const actions = card(first).getByRole('button', { name: /Действия задачи/ })
+  const description = card(first).getByText(first.description)
+  const menuBounds = (await actions.boundingBox())!
+  const descriptionBounds = (await description.boundingBox())!
+  await page.mouse.move(menuBounds.x + menuBounds.width / 2, menuBounds.y + menuBounds.height / 2)
+  await page.mouse.down()
+  await page.mouse.move(descriptionBounds.x + descriptionBounds.width / 2, descriptionBounds.y + descriptionBounds.height / 2, { steps: 12 })
+  await page.mouse.up()
+  await expect(openPanel).toHaveCount(0)
+  await expect(card(first).getByRole('menu')).toHaveCount(0)
+  await firstTitle.press('Enter')
+  await expect(openPanel).toHaveAccessibleName(first.name)
+  await closePanel.click()
+  await description.click()
+  await expect(openPanel).toHaveAccessibleName(first.name)
+  await closePanel.click()
+  const drag = { sourcePosition: { x: 5, y: 5 }, steps: 12 }
+  let placementWrites = 0
+  page.on('request', (request) => {
+    if (request.method() === 'PATCH' && request.url().endsWith('/placement')) placementWrites++
+  })
+  await actions.dragTo(column(doing.name).getByRole('heading', { level: 3 }), drag)
+  await expect(titles(todo.name)).toHaveText([first.name, second.name, third.name])
+  await expect(titles(doing.name)).toHaveCount(0)
+  await actions.click()
+  await expect(card(first).getByRole('menu')).toBeVisible()
+  await expect(openPanel).toHaveCount(0)
+  await page.keyboard.press('Escape')
+  await firstTitle.press('Enter')
   await expect(openPanel).toHaveAccessibleName(first.name)
   expect((await openPanel.boundingBox())!.x).toBeGreaterThan((await column(todo.name).boundingBox())!.x)
-  const drag = { sourcePosition: { x: 5, y: 5 }, steps: 12 }
   const columns = page.getByRole('region', { name: 'Колонки доски' })
   const columnsTop = (await columns.boundingBox())!.y
-  await card(third).dragTo(card(first), { ...drag, targetPosition: { x: 5, y: 5 } })
+  const thirdTitle = card(third).getByRole('button', { name: third.name, exact: true })
+  await thirdTitle.dragTo(card(first), { ...drag, targetPosition: { x: 5, y: 5 } })
+  await expect.poll(() => placementWrites).toBe(1)
   await expect(titles(todo.name)).toHaveText([third.name, first.name, second.name])
   const moved = page.getByRole('status').filter({ hasText: 'Задача перемещена.' })
   await expect(moved).toBeVisible()
@@ -476,7 +515,7 @@ test('участник меняет порядок мышью и клавиат�
   await expect(moved).toBeHidden()
   expect((await columns.boundingBox())!.y).toBe(columnsTop)
   await column(todo.name).getByRole('button', { name: 'Отмена' }).click()
-  await card(first).getByRole('button', { name: /Действия задачи/ }).press('Enter')
+  await actions.press('Enter')
   await page.keyboard.press('Enter')
   await destination.press('End')
   await expect(destination).toHaveValue(String(done.id))
@@ -502,16 +541,45 @@ test('участник меняет порядок мышью и клавиат�
   await expect(titles(done.name)).toHaveText([second.name])
   await expect(titles(todo.name)).toHaveText([third.name])
 
-  await card(third).getByRole('button', { name: third.name, exact: true }).click()
-  await card(third).dragTo(column(doing.name).getByRole('heading', { level: 3 }), drag)
+  await card(first).getByText('ID ' + first.id).click()
+  await card(third).getByText('ID ' + third.id).dragTo(column(doing.name).getByRole('heading', { level: 3 }), drag)
   await expect(titles(doing.name)).toHaveText([first.name, third.name])
-  await expect(openPanel).toHaveAccessibleName(third.name)
+  await expect(openPanel).toHaveAccessibleName(first.name)
   await expect(openPanel.getByText(doing.name, { exact: true })).toBeVisible()
   await page.reload()
   await expect(titles(doing.name)).toHaveText([first.name, third.name])
   expect(cli<BoardTask>('tasks:show', shared.id, first.id)).toEqual(sharedPlacement)
   await page.goto('/projects/' + shared.id + '/board')
   await expect(titles(sharedColumn.name)).toHaveText([other.name, first.name])
+})
+
+test.describe('сенсорная доска', () => {
+  test.use({ hasTouch: true, isMobile: true, viewport: { width: 390, height: 844 } })
+
+  test('тап открывает карточку, свайп по ней прокручивает колонки', async ({ context, page }) => {
+    const project = cli<Project>('projects:create', 'Сенсорная доска')
+    const [section] = cli<ProjectBoard>('projects:board', project.id).sections
+    const task = cli<BoardTask>('tasks:create', project.id, section.id, 'Сенсорная карточка', '--description=Текст для тапа')
+    await signIn(page, 'board-owner', '/projects/' + project.id + '/board')
+    const card = page.getByRole('article').filter({ hasText: task.name })
+    const panel = page.getByRole('complementary')
+    await card.getByText(task.description).tap()
+    await expect(panel).toHaveAccessibleName(task.name)
+    await panel.getByRole('button', { name: 'Закрыть' }).tap()
+
+    const columns = page.getByRole('region', { name: 'Колонки доски' })
+    const { x, y, width, height } = (await card.boundingBox())!
+    const startX = Math.round(x + width * 0.75)
+    const touchY = Math.round(y + height / 2)
+    const cdp = await context.newCDPSession(page)
+    await cdp.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x: startX, y: touchY }] })
+    for (const distance of [25, 55, 90, 130, 170]) {
+      await cdp.send('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: [{ x: startX - distance, y: touchY }] })
+    }
+    await cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] })
+    await expect.poll(() => columns.evaluate((element) => element.scrollLeft)).toBeGreaterThan(30)
+    await expect(panel).toHaveCount(0)
+  })
 })
 
 test('смена аккаунта в соседней вкладке скрывает открытый черновик прежнего пользователя', async ({ context, page }) => {

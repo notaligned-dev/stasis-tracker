@@ -4,7 +4,27 @@ import TaskActionMenu from './TaskActionMenu.vue'
 import type { BoardTask } from './projectApi'
 
 const props = defineProps<{ task: BoardTask; disabled: boolean; selected: boolean }>()
-const emit = defineEmits<{ open: []; action: [action: 'move-task' | 'place-task' | 'remove-placement'] }>()
+const emit = defineEmits<{
+  open: []
+  action: [action: 'move-task' | 'place-task' | 'remove-placement']
+  dragstart: [event: DragEvent]
+}>()
+let pointerGesture: 'card' | 'menu' | 'drag' = 'card'
+
+function startDrag(event: DragEvent) {
+  // The draggable article receives dragstart even when the press began on its menu.
+  if (pointerGesture === 'menu') {
+    event.preventDefault()
+    return
+  }
+  emit('dragstart', event)
+  if (!event.defaultPrevented) pointerGesture = 'drag'
+}
+
+function openCard(event: MouseEvent) {
+  if (!props.disabled && (pointerGesture === 'card' || event.detail === 0)) emit('open')
+}
+
 const preview = computed(() => {
   const limit = 160
   const description = Array.from(props.task.description.slice(0, 2 * limit + 1))
@@ -13,17 +33,18 @@ const preview = computed(() => {
 </script>
 
 <template>
-  <article class="task-card" :class="{ 'selected-card': selected }">
+  <article class="task-card" :class="{ 'selected-card': selected, 'clickable-card': !disabled }"
+    @pointerdown="pointerGesture = 'card'" @click="openCard" @dragstart="startDrag">
     <div class="task-header">
       <svg class="drag-grip" viewBox="0 0 12 16" aria-hidden="true">
         <path d="M3 3h0m6 0h0M3 8h0m6 0h0M3 13h0m6 0h0" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" />
       </svg>
       <h4>
         <button :id="'task-title-' + task.id" type="button" :disabled="disabled"
-          :aria-expanded="selected" :aria-controls="selected ? 'task-panel' : undefined"
-          @click="emit('open')">{{ task.name }}</button>
+          :aria-expanded="selected" :aria-controls="selected ? 'task-panel' : undefined">{{ task.name }}</button>
       </h4>
-      <TaskActionMenu :task-id="task.id" :task-name="task.name" :disabled="disabled" @select="emit('action', $event)" />
+      <TaskActionMenu :task-id="task.id" :task-name="task.name" :disabled="disabled"
+        @pointerdown.stop="pointerGesture = 'menu'" @click.stop @select="emit('action', $event)" />
     </div>
     <p v-if="preview" class="task-preview">{{ preview }}</p>
     <small class="task-id">ID {{ task.id }}</small>
@@ -42,8 +63,8 @@ const preview = computed(() => {
   box-shadow: 0 1px 2px rgb(22 28 44 / 6%);
 }
 
-.task-card[draggable='true'] {
-  cursor: grab;
+.task-card.clickable-card {
+  cursor: pointer;
 }
 
 .task-card.selected-card {
