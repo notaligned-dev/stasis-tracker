@@ -13,6 +13,7 @@ use Symfony\Component\Security\Csrf\CsrfTokenManagerInterface;
 final class ProjectWriteGuard
 {
     public const CSRF_TOKEN_ID = 'projects';
+    private const ACCOUNT_HEADER = 'X-Stasis-Account-Id';
 
     public function __construct(
         private CsrfTokenManagerInterface $tokens,
@@ -24,6 +25,11 @@ final class ProjectWriteGuard
     {
         if (null === $user) {
             return new JsonResponse(['error' => 'unauthenticated'], Response::HTTP_UNAUTHORIZED, ['Cache-Control' => 'no-store']);
+        }
+
+        $expectedAccount = $request->headers->get(self::ACCOUNT_HEADER);
+        if (null !== $expectedAccount && (string) $user->getId() !== $expectedAccount) {
+            return new JsonResponse(['error' => 'session_changed'], Response::HTTP_CONFLICT, ['Cache-Control' => 'no-store']);
         }
 
         // Only a user authenticated by the stateless firewall can write without a session token.

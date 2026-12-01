@@ -236,7 +236,7 @@ final class ProjectTest extends WebTestCase
 
     public function testBoardRolesAndBoardScopedTasks(): void
     {
-        [, $ownerLogin, $ownerToken] = $this->createAccount();
+        [$ownerId, $ownerLogin, $ownerToken] = $this->createAccount();
         [$memberId, $memberLogin, $memberToken] = $this->createAccount();
         [, , $outsiderToken] = $this->createAccount();
         $owner = ['HTTP_AUTHORIZATION' => 'Bearer '.$ownerToken];
@@ -304,12 +304,26 @@ final class ProjectTest extends WebTestCase
             self::assertSame(['error' => 'project_not_found'], $this->request($method, $path, 404, $body, $member));
         }
 
+        $memberSession = [
+            'HTTP_X_CSRF_TOKEN' => $this->signIn($memberLogin),
+            'HTTP_X_STASIS_ACCOUNT_ID' => (string) $memberId,
+        ];
+        self::assertSame(['error' => 'project_not_found'], $this->request('PATCH', $taskPath, 404, ['name' => 'Доступ отозван'], $memberSession));
+
         $csrf = ['HTTP_X_CSRF_TOKEN' => $this->signIn($ownerLogin)];
         self::assertSame(['error' => 'invalid_csrf_token'], $this->request('PATCH', $section, 403, ['name' => 'Без CSRF']));
         self::assertSame(['error' => 'invalid_csrf_token'], $this->request('PATCH', $taskPath, 403, ['name' => 'Без CSRF']));
         self::assertSame(['error' => 'invalid_section'], $this->request('PATCH', $section, 400, ['name' => '   '], $csrf));
+        self::assertSame(['error' => 'session_changed'], $this->request('PATCH', $taskPath, 409, ['name' => 'Чужой черновик'], $csrf + [
+            'HTTP_X_STASIS_ACCOUNT_ID' => (string) $memberId,
+        ]));
+        self::assertSame($task, $this->request('GET', $taskPath, 200, headers: $owner));
         $task['name'] = 'Правка через сессию';
         self::assertSame($task, $this->request('PATCH', $taskPath, 200, ['name' => $task['name']], $csrf));
+        $task['description'] = 'Правка в том же аккаунте';
+        self::assertSame($task, $this->request('PATCH', $taskPath, 200, ['description' => $task['description']], $csrf + [
+            'HTTP_X_STASIS_ACCOUNT_ID' => (string) $ownerId,
+        ]));
         self::assertSame($task, $this->request('GET', $taskPath, 200, headers: $owner));
     }
 

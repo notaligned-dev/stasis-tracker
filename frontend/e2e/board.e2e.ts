@@ -1,6 +1,6 @@
 import { spawnSync } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
-import { expect, test, type Page } from '@playwright/test'
+import { expect, test, type Locator, type Page } from '@playwright/test'
 import type { BoardTask, Project, ProjectBoard, ProjectMember } from '../src/projectApi'
 
 const stasis = fileURLToPath(new URL('../../cli/stasis', import.meta.url))
@@ -49,33 +49,266 @@ async function signIn(page: Page, login: string, path = '/') {
   await expect(page.getByRole('button', { name: 'Выйти' })).toBeVisible()
 }
 
-test('находит проект и колонку через CLI, редактирует задачу в браузере и читает её через CLI', async ({ page }) => {
+async function openTaskEditor(page: Page, card: Locator) {
+  await card.getByRole('heading', { level: 4 }).getByRole('button').click()
+  await page.getByRole('complementary').getByRole('button', { name: 'Редактировать', exact: true }).click()
+  return page.getByRole('form', { name: 'Редактирование задачи' })
+}
+
+async function selectCardAction(card: Locator, name: string) {
+  await card.getByRole('button', { name: /Действия задачи/ }).click()
+  await card.getByRole('menuitem', { name, exact: true }).click()
+}
+
+test('владелец создаёт длинную задачу на узком экране, открывает, правит и сверяет позицию с CLI', async ({ page }) => {
   const projectName = 'Сквозной путь задачи'
   cli<Project>('projects:create', projectName)
   const project = cli<Project[]>('projects:list').find(({ name }) => name === projectName)!
   const board = cli<ProjectBoard>('projects:board', project.id)
   expect(board.sections.map(({ name }) => name)).toEqual(['К работе', 'В работе', 'Готово'])
   const section = board.sections.find(({ name }) => name === 'В работе')!
-  const task = cli<BoardTask>('tasks:create', project.id, section.id, 'Собрать прототип', '--description=Черновик сцены')
+  const [todo, , done] = board.sections
+  await page.setViewportSize({ width: 390, height: 844 })
 
   await signIn(page, 'board-owner')
   await page.getByRole('link', { name: projectName }).click()
   await page.getByRole('link', { name: 'Открыть доску' }).click()
+  const columns = page.getByRole('region', { name: 'Колонки доски' })
+  const columnsTop = await columns.evaluate((element) => element.offsetTop)
   const column = page.getByRole('region', { name: section.name, exact: true })
-  await expect(column.getByRole('heading', { name: task.name })).toBeVisible()
-  await expect(column.getByText(task.description)).toBeVisible()
-  await expect(page.getByRole('region', { name: 'К работе' }).getByRole('article')).toHaveCount(0)
-  await expect(page.getByRole('region', { name: 'Готово' }).getByRole('article')).toHaveCount(0)
-  await column.getByRole('button', { name: `Редактировать задачу «${task.name}»` }).click()
-  const form = column.getByRole('form', { name: 'Редактирование задачи' })
-  const newName = 'Собрать играбельный прототип'
-  await form.getByLabel('Название задачи').fill(newName)
-  await form.getByRole('button', { name: 'Сохранить задачу' }).click()
-  await expect(column.getByRole('heading', { name: newName })).toBeVisible()
+  const name = 'Собрать прототип'
+  const description = 'Начало описания.\n\n' + 'Подробности сценария. '.repeat(60) + 'Последняя строка.'
+  const add = column.getByRole('button', { name: 'Добавить задачу' })
+  await add.press('Enter')
+  const create = column.getByRole('form', { name: 'Новая задача' })
+  await expect(create.getByLabel('Название задачи')).toBeFocused()
+  await create.getByLabel('Название задачи').fill(name)
+  await create.getByLabel('Описание задачи').fill(description)
+  await create.getByRole('button', { name: 'Создать задачу' }).click()
+  await expect(column.getByRole('heading', { name, exact: true })).toBeVisible()
+  const created = page.getByRole('status').filter({ hasText: 'Задача создана.' })
+  await expect(created).toBeVisible()
+  expect(await columns.evaluate((element) => element.offsetTop)).toBe(columnsTop)
+  const task = cli<ProjectBoard>('projects:board', project.id).sections[1].tasks[0]
+  expect(task).toMatchObject({ name, description })
+  const card = page.getByRole('article').filter({ has: page.getByText('ID ' + task.id, { exact: true }) })
+  const preview = card.getByText(/Начало описания/)
+  await expect(preview).toBeVisible()
+  expect(await preview.evaluate((element) => element.scrollHeight > element.clientHeight)).toBe(true)
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(390)
 
-  expect(cli<BoardTask>('tasks:show', project.id, task.id)).toEqual({ ...task, name: newName })
+  await add.click()
+  await expect(created).toBeHidden()
+  expect(await columns.evaluate((element) => element.offsetTop)).toBe(columnsTop)
+  await create.getByLabel('Название задачи').fill('Соседняя задача')
+  await create.getByRole('button', { name: 'Создать задачу' }).click()
+  await expect(column.getByRole('button', { name: 'Соседняя задача', exact: true })).toBeInViewport()
+
+  const title = card.getByRole('button', { name, exact: true })
+  await title.press('Enter')
+  const panel = page.getByRole('complementary', { name })
+  await expect(panel.getByText(/Последняя строка\./)).toBeVisible()
+  expect((await panel.boundingBox())?.width).toBe(390)
+  const workArea = page.getByRole('region', { name: 'Доска проекта' })
+  expect((await panel.boundingBox())!.y).toBeGreaterThan((await workArea.boundingBox())!.y)
+  await panel.getByRole('button', { name: 'Закрыть' }).press('Escape')
+  await expect(panel).toHaveCount(0)
+  await expect(title).toBeFocused()
+  await title.press('Enter')
+  await panel.getByRole('button', { name: 'Редактировать', exact: true }).click()
+  const form = panel.getByRole('form', { name: 'Редактирование задачи' })
+  await expect(form.getByLabel('Описание задачи')).toHaveValue(description)
+  const newName = 'Собрать играбельный прототип'
+  const newDescription = description + '\nДетали уточнены.'
+  await form.getByLabel('Название задачи').fill(newName)
+  await form.getByLabel('Описание задачи').fill(newDescription)
+  const taskApi = '**/api/projects/' + project.id + '/tasks/' + task.id
+  await page.route(taskApi, (route) => route.fulfill({ status: 500 }), { times: 1 })
+  const save = form.getByRole('button', { name: 'Сохранить задачу' })
+  await save.click()
+  await expect(form.getByRole('alert')).toContainText('Не удалось сохранить')
+  await expect(form.getByLabel('Название задачи')).toHaveValue(newName)
+  await expect(form.getByLabel('Описание задачи')).toHaveValue(newDescription)
+  await form.getByRole('button', { name: 'Отмена' }).click()
+  await expect(panel.getByText(/Последняя строка\./)).toBeVisible()
+  await expect(panel.getByText(/Детали уточнены/)).toHaveCount(0)
+  await panel.getByRole('button', { name: 'Редактировать', exact: true }).click()
+  await form.getByLabel('Название задачи').fill(newName)
+  await form.getByLabel('Описание задачи').fill(newDescription)
+  await save.click()
+  await expect(card.getByRole('button', { name: newName, exact: true })).toBeFocused()
+
+  await page.setViewportSize({ width: 1280, height: 850 })
+  const todoColumn = page.getByRole('region', { name: todo.name, exact: true })
+  const doneColumn = page.getByRole('region', { name: done.name, exact: true })
+  await card.dragTo(todoColumn.getByRole('heading'), { sourcePosition: { x: 5, y: 5 }, steps: 12 })
+  await expect(todoColumn.getByRole('heading', { name: newName })).toBeVisible()
+  const menuButton = card.getByRole('button', { name: /Действия задачи/ })
+  await menuButton.press('Enter')
+  const menu = card.getByRole('menu')
+  const move = menu.getByRole('menuitem', { name: 'Переместить' })
+  await expect(move).toBeFocused()
+  await move.press('ArrowDown')
+  const place = menu.getByRole('menuitem', { name: 'Добавить в другой проект' })
+  await expect(place).toBeFocused()
+  await place.press('Escape')
+  await expect(menu).toHaveCount(0)
+  await expect(menuButton).toBeFocused()
+  await menuButton.press('Enter')
+  await move.press('Enter')
+  const moveForm = page.getByRole('form', { name: 'Перемещение задачи' })
+  const target = moveForm.getByRole('combobox', { name: 'Колонка' })
+  await expect(target).toBeFocused()
+  await target.press('End')
+  await expect(target).toHaveValue(String(done.id))
+  await page.keyboard.press('Tab')
+  await page.keyboard.press('Tab')
+  await page.keyboard.press('Enter')
+  await expect(doneColumn.getByRole('heading', { name: newName })).toBeVisible()
+
   await page.reload()
-  await expect(column.getByRole('heading', { name: newName })).toBeVisible()
+  await doneColumn.getByRole('button', { name: newName, exact: true }).click()
+  await expect(page.getByRole('complementary').getByText(/Детали уточнены\./)).toBeVisible()
+  expect(cli<BoardTask>('tasks:show', project.id, task.id)).toEqual({
+    ...task, name: newName, description: newDescription, sectionId: done.id, position: 0,
+  })
+})
+
+test('черновики переживают переключение, закрытие, обновление и ошибку на узком экране', async ({ page }) => {
+  test.setTimeout(75_000)
+  const source = cli<Project>('projects:create', 'Проверка черновиков')
+  const target = cli<Project>('projects:create', 'Второе размещение черновика')
+  const [todo] = cli<ProjectBoard>('projects:board', source.id).sections
+  const [sharedColumn] = cli<ProjectBoard>('projects:board', target.id).sections
+  const first = cli<BoardTask>('tasks:create', source.id, todo.id, 'Задача A', '--description=Текст на сервере')
+  const second = cli<BoardTask>('tasks:create', source.id, todo.id, 'Задача B', '--description=Описание B')
+  cli<BoardTask>('tasks:place', source.id, first.id, target.id, sharedColumn.id)
+  const path = '/projects/' + source.id + '/board'
+  const title = (task: BoardTask) => page.getByRole('button', { name: task.name, exact: true })
+  const card = (task: BoardTask) => page.getByRole('article').filter({ has: title(task) })
+  const panel = page.getByRole('complementary')
+  const edit = panel.getByRole('button', { name: 'Редактировать', exact: true })
+  const description = panel.getByLabel('Описание задачи')
+  const newName = 'Задача A сохранена'
+  const draft = 'Локальный текст A'
+  const save = panel.getByRole('button', { name: 'Сохранить задачу' })
+  const cancel = panel.getByRole('button', { name: 'Отмена' })
+  const close = panel.getByRole('button', { name: 'Закрыть' })
+
+  await page.setViewportSize({ width: 390, height: 844 })
+  await signIn(page, 'board-owner', path)
+  await openTaskEditor(page, card(first))
+  await panel.getByLabel('Название задачи').fill(newName)
+  await description.fill(draft)
+  await expect(save).toBeInViewport()
+  await close.focus()
+  await page.keyboard.press('Shift+Tab')
+  await expect(page.locator('.board :focus')).toHaveCount(1)
+  await title(second).click()
+  await edit.click()
+  await expect(description).toHaveValue(second.description)
+  await description.fill('Отдельный черновик B')
+  await title(first).press('Enter')
+  await edit.click()
+  await expect(description).toHaveValue(draft)
+  await close.click()
+  await openTaskEditor(page, card(first))
+  await expect(description).toHaveValue(draft)
+  expect(cli<BoardTask>('tasks:show', source.id, first.id)).toEqual(first)
+  expect(cli<BoardTask>('tasks:show', source.id, second.id)).toEqual(second)
+
+  await page.goto('/projects/' + target.id + '/board')
+  await openTaskEditor(page, card(first))
+  await expect(description).toHaveValue(draft)
+  await expect(panel.getByLabel('Название задачи')).toHaveValue(newName)
+  await page.route('**/api/projects/' + target.id + '/tasks/' + first.id,
+    (route) => route.fulfill({ status: 500 }), { times: 1 })
+  await save.click()
+  await expect(panel.getByRole('alert')).toContainText('Не удалось сохранить')
+  await page.reload()
+  await openTaskEditor(page, card(first))
+  await expect(description).toHaveValue(draft)
+  expect(cli<BoardTask>('tasks:show', target.id, first.id).description).toBe(first.description)
+  await save.click()
+  await expect(title({ ...first, name: newName })).toBeVisible()
+  expect(cli<BoardTask>('tasks:show', source.id, first.id)).toMatchObject({ name: newName, description: draft })
+
+  await page.goto(path)
+  await openTaskEditor(page, card(second))
+  await expect(description).toHaveValue('Отдельный черновик B')
+  await cancel.click()
+  await edit.click()
+  await expect(description).toHaveValue(second.description)
+  await title({ ...first, name: newName }).click()
+  await edit.click()
+  await expect(save).toBeDisabled()
+  await expect(description).toHaveValue(draft)
+  cli<BoardTask>('tasks:update', source.id, first.id, '--description=Текст после внешнего изменения')
+  await page.reload()
+  await openTaskEditor(page, card({ ...first, name: newName }))
+  await expect(description).toHaveValue('Текст после внешнего изменения')
+})
+
+test('локальный черновик изолирован по аккаунту и скрыт после отзыва доступа', async ({ page }) => {
+  test.setTimeout(60_000)
+  const project = cli<Project>('projects:create', 'Черновики и доступ')
+  const member = cli<ProjectMember>('projects:members:add', project.id, 'board-member')
+  const [section] = cli<ProjectBoard>('projects:board', project.id).sections
+  const task = cli<BoardTask>('tasks:create', project.id, section.id, 'Общая карточка для черновиков', '--description=Общее описание')
+  const path = '/projects/' + project.id + '/board'
+  const card = page.getByRole('article').filter({ has: page.getByRole('heading', { name: task.name }) })
+  const panel = page.getByRole('complementary')
+  const description = panel.getByLabel('Описание задачи')
+  const logout = page.getByRole('button', { name: 'Выйти' })
+
+  await signIn(page, 'board-owner', path)
+  await openTaskEditor(page, card)
+  await description.fill('Текст только владельца')
+  await logout.click()
+  await expect(logout).toHaveCount(0)
+  await signIn(page, 'board-member', path)
+  await openTaskEditor(page, card)
+  await expect(description).toHaveValue(task.description)
+  await description.fill('Текст только участника')
+  await panel.getByRole('button', { name: 'Закрыть' }).click()
+  cli('projects:members:remove', project.id, member.id)
+  await openTaskEditor(page, card)
+  await expect(page.getByRole('alert')).toHaveText('Проект недоступен.')
+  await expect(description).toHaveCount(0)
+  await logout.click()
+  await expect(logout).toHaveCount(0)
+  await signIn(page, 'board-owner', path)
+  await openTaskEditor(page, card)
+  await expect(description).toHaveValue('Текст только владельца')
+  expect(cli<BoardTask>('tasks:show', project.id, task.id)).toEqual(task)
+})
+
+test('системная тема обновляет вход, проекты, участников, доску и открытую панель', async ({ page }) => {
+  const project = cli<Project>('projects:create', 'Проверка общей темы')
+  const [section] = cli<ProjectBoard>('projects:board', project.id).sections
+  const task = cli<BoardTask>('tasks:create', project.id, section.id, 'Карточка для тем')
+  const expectBothThemes = async (surface: Locator, color: [string, string] = ['rgb(28, 37, 39)', 'rgb(255, 255, 255)']) => {
+    await page.emulateMedia({ colorScheme: 'dark' })
+    await expect(surface).toHaveCSS('background-color', color[0])
+    await page.emulateMedia({ colorScheme: 'light' })
+    await expect(surface).toHaveCSS('background-color', color[1])
+  }
+
+  await page.goto('/')
+  await expectBothThemes(page.getByRole('region', { name: 'Вход', exact: true }))
+  await page.getByLabel('Логин', { exact: true }).fill('board-owner')
+  await page.getByLabel('Пароль', { exact: true }).fill('incorrect-password')
+  await page.getByRole('button', { name: 'Войти' }).click()
+  await expect(page.getByRole('alert')).toHaveText('Неверный логин или пароль.')
+  await expectBothThemes(page.getByRole('alert'), ['rgb(64, 42, 55)', 'rgb(255, 242, 244)'])
+  await signIn(page, 'board-owner')
+  await expectBothThemes(page.getByRole('region', { name: 'Новый проект', exact: true }))
+  await page.getByRole('link', { name: project.name, exact: true }).click()
+  await expectBothThemes(page.getByRole('region', { name: 'Участники', exact: true }))
+  await page.getByRole('link', { name: 'Открыть доску' }).click()
+  await expectBothThemes(page.getByRole('region', { name: section.name, exact: true }), ['rgb(25, 34, 37)', 'rgb(237, 240, 244)'])
+  await page.getByRole('button', { name: task.name, exact: true }).click()
+  await expectBothThemes(page.getByRole('complementary', { name: task.name, exact: true }))
 })
 
 test('владелец управляет колонками, участник добавляет задачу, отзыв доступа закрывает доску', async ({ browser, page }) => {
@@ -114,8 +347,7 @@ test('владелец управляет колонками, участник �
     cli<BoardTask>('tasks:update', project.id, task.id, '--name=' + nameWithSpaces, '--description=Изменено через CLI')
     await memberPage.reload()
     await expect(column.getByText('Изменено через CLI')).toBeVisible()
-    await column.getByRole('button', { name: /Редактировать задачу/ }).click()
-    const editForm = column.getByRole('form', { name: 'Редактирование задачи' })
+    const editForm = await openTaskEditor(memberPage, column.getByRole('article'))
     await editForm.getByLabel('Описание задачи').fill('Добавлена деталь')
     await editForm.getByRole('button', { name: 'Сохранить задачу' }).click()
     await expect(column.getByText('Добавлена деталь')).toBeVisible()
@@ -150,7 +382,7 @@ test('участник размещает одну задачу на двух д
 
   await signIn(page, 'board-member', boardPath(source))
   await expect(card.getByText('ID ' + task.id, { exact: true })).toBeVisible()
-  await card.getByRole('button', { name: 'Добавить в другой проект' }).click()
+  await selectCardAction(card, 'Добавить в другой проект')
   await projectSelect.selectOption(String(target.id))
   await sectionSelect.selectOption(String(targetSection.id))
   await expect(choose.getByRole('option', { name: hidden.name })).toHaveCount(0)
@@ -162,16 +394,17 @@ test('участник размещает одну задачу на двух д
   await page.goto(boardPath(target))
   await expect(page.getByRole('region', { name: targetSection.name }).getByRole('article')).toContainText(task.name)
   await expect(card.getByText('ID ' + task.id, { exact: true })).toBeVisible()
-  await card.getByRole('button', { name: /Редактировать задачу/ }).click()
-  await card.getByLabel('Описание задачи').fill('Обновлено на второй доске')
-  await card.getByRole('button', { name: 'Сохранить задачу' }).click()
+  const editor = await openTaskEditor(page, card)
+  await editor.getByLabel('Описание задачи').fill('Обновлено на второй доске')
+  await editor.getByRole('button', { name: 'Сохранить задачу' }).click()
   await expect(card.getByText('Обновлено на второй доске')).toBeVisible()
   await page.goto(boardPath(source))
   await expect(card.getByText('Обновлено на второй доске')).toBeVisible()
 
   await page.goto(boardPath(target))
-  await card.getByRole('button', { name: 'Убрать с доски' }).click()
-  await card.getByRole('button', { name: 'Убрать размещение' }).click()
+  await selectCardAction(card, 'Убрать с доски')
+  const remove = page.getByRole('form', { name: 'Удаление размещения задачи' })
+  await remove.getByRole('button', { name: 'Убрать размещение' }).click()
   await expect(card).toHaveCount(0)
   expect(cli<ProjectBoard>('projects:board', target.id).sections.flatMap(({ tasks }) => tasks)).toEqual([])
   await page.goto(boardPath(source))
@@ -183,19 +416,19 @@ test('участник размещает одну задачу на двух д
   expect(cli<{ id: number }>('tasks:unplace', hidden.id, task.id)).toEqual({ id: task.id })
   expect(cli<BoardTask>('tasks:place', source.id, task.id, hidden.id, hiddenSection.id).id).toBe(task.id)
 
-  await card.getByRole('button', { name: 'Добавить в другой проект' }).click()
+  await selectCardAction(card, 'Добавить в другой проект')
   await projectSelect.selectOption(String(target.id))
   await sectionSelect.selectOption(String(targetSection.id))
   cli<{ id: number }>('projects:members:remove', target.id, member.id)
   await choose.getByRole('button', { name: 'Добавить задачу' }).click()
-  await expect(card.getByRole('alert')).toContainText('Доска или задача недоступна.')
+  await expect(choose.getByRole('alert')).toContainText('Доска или задача недоступна.')
   await expect(choose.getByText('Нет других доступных проектов.')).toBeVisible()
   await expect(choose.getByRole('option', { name: target.name })).toHaveCount(0)
   await expect(choose.getByRole('option', { name: hidden.name })).toHaveCount(0)
   await choose.getByRole('button', { name: 'Отмена' }).click()
-  await card.getByRole('button', { name: 'Убрать с доски' }).click()
-  await card.getByRole('button', { name: 'Убрать размещение' }).click()
-  await expect(card.getByRole('alert')).toContainText('У вас должна остаться другая доступная доска с этой задачей.')
+  await selectCardAction(card, 'Убрать с доски')
+  await remove.getByRole('button', { name: 'Убрать размещение' }).click()
+  await expect(remove.getByRole('alert')).toContainText('У вас должна остаться другая доступная доска с этой задачей.')
   await page.goto(boardPath(target))
   await expect(page.getByRole('alert')).toHaveText('Проект недоступен.')
 })
@@ -218,7 +451,6 @@ test('участник меняет порядок мышью и клавиат�
   const card = (task: BoardTask) => page.getByRole('article').filter({
     has: page.getByRole('heading', { name: task.name, exact: true }),
   })
-  const moveButton = (task: BoardTask) => card(task).getByRole('button', { name: /Переместить задачу/ })
   const form = page.getByRole('form', { name: 'Перемещение задачи' })
   const destination = form.getByRole('combobox', { name: 'Колонка' })
   const position = form.getByRole('combobox', { name: 'Позиция' })
@@ -226,10 +458,26 @@ test('участник меняет порядок мышью и клавиат�
 
   await page.setViewportSize({ width: 1280, height: 1120 })
   await signIn(page, 'board-member', path)
+  await card(first).getByRole('button', { name: first.name, exact: true }).click()
+  const openPanel = page.getByRole('complementary')
+  await expect(openPanel).toHaveAccessibleName(first.name)
+  expect((await openPanel.boundingBox())!.x).toBeGreaterThan((await column(todo.name).boundingBox())!.x)
   const drag = { sourcePosition: { x: 5, y: 5 }, steps: 12 }
+  const columns = page.getByRole('region', { name: 'Колонки доски' })
+  const columnsTop = (await columns.boundingBox())!.y
   await card(third).dragTo(card(first), { ...drag, targetPosition: { x: 5, y: 5 } })
   await expect(titles(todo.name)).toHaveText([third.name, first.name, second.name])
-  await moveButton(first).press('Enter')
+  const moved = page.getByRole('status').filter({ hasText: 'Задача перемещена.' })
+  await expect(moved).toBeVisible()
+  expect((await columns.boundingBox())!.y).toBe(columnsTop)
+  await expect(openPanel).toHaveAccessibleName(first.name)
+  const addTask = column(todo.name).getByRole('button', { name: 'Добавить задачу' })
+  await addTask.click()
+  await expect(moved).toBeHidden()
+  expect((await columns.boundingBox())!.y).toBe(columnsTop)
+  await column(todo.name).getByRole('button', { name: 'Отмена' }).click()
+  await card(first).getByRole('button', { name: /Действия задачи/ }).press('Enter')
+  await page.keyboard.press('Enter')
   await destination.press('End')
   await expect(destination).toHaveValue(String(done.id))
   await submit.press('Enter')
@@ -244,7 +492,7 @@ test('участник меняет порядок мышью и клавиат�
   await page.reload()
   await expect(titles(done.name)).toHaveText([second.name, first.name])
 
-  await moveButton(third).click()
+  await selectCardAction(card(third), 'Переместить')
   await destination.selectOption(String(done.id))
   await position.selectOption(String(first.id))
   cli<BoardTask>('tasks:move', project.id, first.id, doing.id)
@@ -254,8 +502,11 @@ test('участник меняет порядок мышью и клавиат�
   await expect(titles(done.name)).toHaveText([second.name])
   await expect(titles(todo.name)).toHaveText([third.name])
 
+  await card(third).getByRole('button', { name: third.name, exact: true }).click()
   await card(third).dragTo(column(doing.name).getByRole('heading', { level: 3 }), drag)
   await expect(titles(doing.name)).toHaveText([first.name, third.name])
+  await expect(openPanel).toHaveAccessibleName(third.name)
+  await expect(openPanel.getByText(doing.name, { exact: true })).toBeVisible()
   await page.reload()
   await expect(titles(doing.name)).toHaveText([first.name, third.name])
   expect(cli<BoardTask>('tasks:show', shared.id, first.id)).toEqual(sharedPlacement)
@@ -263,6 +514,96 @@ test('участник меняет порядок мышью и клавиат�
   await expect(titles(sharedColumn.name)).toHaveText([other.name, first.name])
 })
 
+test('смена аккаунта в соседней вкладке скрывает открытый черновик прежнего пользователя', async ({ context, page }) => {
+  const project = cli<Project>('projects:create', 'Две вкладки редактора')
+  const member = cli<ProjectMember>('projects:members:add', project.id, 'board-member')
+  const [section] = cli<ProjectBoard>('projects:board', project.id).sections
+  const task = cli<BoardTask>('tasks:create', project.id, section.id, 'Проверка общей сессии', '--description=Серверный текст')
+  const path = '/projects/' + project.id + '/board'
+  const card = page.getByRole('article').filter({ has: page.getByRole('heading', { name: task.name }) })
+  const panel = page.getByRole('complementary')
+  const description = panel.getByLabel('Описание задачи')
+  const other = await context.newPage()
+
+  await signIn(page, 'board-owner', path)
+  await openTaskEditor(page, card)
+  await description.fill('Черновик только владельца')
+  await other.bringToFront()
+  await other.goto(path)
+  await other.getByRole('button', { name: 'Выйти' }).click()
+  await expect(other.getByRole('heading', { name: 'Вход' })).toBeVisible()
+  await signIn(other, member.login, path)
+
+  await page.bringToFront()
+  await expect(page.locator('.account-login')).toHaveText(member.login)
+  await expect(panel).toHaveCount(0)
+  await openTaskEditor(page, card)
+  await expect(description).toHaveValue(task.description)
+  await other.bringToFront()
+  await other.getByRole('button', { name: 'Выйти' }).click()
+  await expect(other.getByRole('heading', { name: 'Вход' })).toBeVisible()
+  await signIn(other, 'board-owner', path)
+
+  await page.bringToFront()
+  await expect(page.locator('.account-login')).toHaveText('board-owner')
+  await openTaskEditor(page, card)
+  await expect(description).toHaveValue('Черновик только владельца')
+  expect(cli<BoardTask>('tasks:show', project.id, task.id)).toEqual(task)
+})
+
+test('сохранение из старой вкладки отклоняется даже с действительным CSRF новой сессии', async ({ context, page }) => {
+  const project = cli<Project>('projects:create', 'Смена сессии во время сохранения')
+  const member = cli<ProjectMember>('projects:members:add', project.id, 'board-member')
+  const [section] = cli<ProjectBoard>('projects:board', project.id).sections
+  const task = cli<BoardTask>('tasks:create', project.id, section.id, 'Задача с незавершённой записью', '--description=Серверный текст')
+  const path = '/projects/' + project.id + '/board'
+  const taskApi = '/api/projects/' + project.id + '/tasks/' + task.id
+  const card = page.getByRole('article').filter({ has: page.getByRole('heading', { name: task.name }) })
+  const panel = page.getByRole('complementary')
+  const other = await context.newPage()
+
+  await signIn(page, 'board-owner', path)
+  await openTaskEditor(page, card)
+  await panel.getByLabel('Описание задачи').fill('Нельзя записать от имени участника')
+  const requestedCsrf = Promise.withResolvers<void>()
+  const csrfForSave = Promise.withResolvers<Record<string, string>>()
+  await page.route('**/api/auth/csrf', async (route) => {
+    requestedCsrf.resolve()
+    await route.fulfill({ json: await csrfForSave.promise })
+  }, { times: 1 })
+  const saved = page.waitForResponse((response) =>
+    response.url().endsWith(taskApi) && response.request().method() === 'PATCH')
+  await panel.getByRole('button', { name: 'Сохранить задачу' }).click()
+  await requestedCsrf.promise
+  try {
+    // Let the pending save acquire a valid token from the newly established browser session.
+    await other.goto(path)
+    await other.getByRole('button', { name: 'Выйти' }).click()
+    await expect(other.getByRole('heading', { name: 'Вход' })).toBeVisible()
+    await signIn(other, member.login, path)
+    const session = await other.request.get('/api/auth/me')
+    expect(await session.json()).toMatchObject({ id: member.id })
+    const csrf = await other.request.get('/api/auth/csrf')
+    expect(csrf.ok()).toBe(true)
+    csrfForSave.resolve(await csrf.json())
+  } finally {
+    csrfForSave.resolve({})
+  }
+  const answer = await saved
+  expect(answer.status()).toBe(409)
+  expect(await answer.json()).toEqual({ error: 'session_changed' })
+  expect(cli<BoardTask>('tasks:show', project.id, task.id)).toEqual(task)
+
+  await other.getByRole('button', { name: 'Выйти' }).click()
+  await expect(other.getByRole('heading', { name: 'Вход' })).toBeVisible()
+  await signIn(other, 'board-owner', path)
+  await page.bringToFront()
+  await expect(page.locator('.account-login')).toHaveText('board-owner')
+  await openTaskEditor(page, card)
+  await expect(panel.getByLabel('Описание задачи')).toHaveValue('Нельзя записать от имени участника')
+})
+
+// Keep the restart scenario last because Compose assigns a new port to the test stand.
 test('два пользователя видят общую задачу и порядок обоих размещений после перезапуска', async ({ browser, page }) => {
   test.setTimeout(180_000)
   const ownerLogin = 'board-owner'
@@ -297,16 +638,16 @@ test('два пользователя видят общую задачу и по
 
   await page.getByRole('link', { name: 'Открыть доску' }).click()
   const card = page.getByRole('article').filter({ has: page.getByText('ID ' + task.id, { exact: true }) })
-  await card.getByRole('button', { name: /Редактировать задачу/ }).click()
+  const editor = await openTaskEditor(page, card)
   const name = 'Общая задача MVP — уточнена'
   const description = 'Обновлено на доске проверки'
-  await card.getByLabel('Название задачи').fill(name)
-  await card.getByLabel('Описание задачи').fill(description)
-  await card.getByRole('button', { name: 'Сохранить задачу' }).click()
+  await editor.getByLabel('Название задачи').fill(name)
+  await editor.getByLabel('Описание задачи').fill(description)
+  await editor.getByRole('button', { name: 'Сохранить задачу' }).click()
   await expect(card.getByRole('heading', { name, exact: true })).toBeVisible()
 
-  await card.getByRole('button', { name: /Переместить задачу/ }).click()
-  const move = card.getByRole('form', { name: 'Перемещение задачи' })
+  await selectCardAction(card, 'Переместить')
+  const move = page.getByRole('form', { name: 'Перемещение задачи' })
   await move.getByLabel('Колонка').selectOption(String(targetDoing.id))
   await move.getByLabel('Позиция').selectOption(String(targetNeighbor.id))
   await move.getByRole('button', { name: 'Переместить', exact: true }).click()

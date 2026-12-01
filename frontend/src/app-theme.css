@@ -1,0 +1,320 @@
+:root {
+  color-scheme: dark;
+  font-family: "Segoe UI", system-ui, sans-serif;
+  --page-gutter: clamp(1rem, 2.5vw, 2.25rem);
+  --color-background: #141a1c;
+  --color-surface: #1c2527;
+  --color-column: #192225;
+  --color-border: #38484b;
+  --color-field-border: #738f93;
+  --color-text: #e8f0f0;
+  --color-muted: #aebfc0;
+  --color-accent: #78c8cf;
+  --color-primary: #1c6170;
+  --color-primary-hover: #246f7d;
+  --color-on-primary: #f5ffff;
+  --color-selected: #233d43;
+  --color-hover: #2b3a3d;
+  --color-danger: #ffadbc;
+  --color-danger-surface: #402a37;
+  --color-success: #a5dcc3;
+  --color-success-surface: #253a36;
+  --color-scrollbar: #617f82;
+  --shadow-menu: 0 12px 32px rgb(0 0 0 / 32%);
+  background: var(--color-background);
+  color: var(--color-text);
+}
+
+@media (prefers-color-scheme: light) {
+  :root {
+    color-scheme: light;
+    --color-background: #f6f7f9;
+    --color-surface: #fff;
+    --color-column: #edf0f4;
+    --color-border: #d9dfe8;
+    --color-field-border: #818da0;
+    --color-text: #222937;
+    --color-muted: #566274;
+    --color-accent: #5146aa;
+    --color-primary: #5146aa;
+    --color-primary-hover: #433992;
+    --color-on-primary: #fff;
+    --color-selected: #efedfb;
+    --color-hover: #e3e8f0;
+    --color-danger: #a02a42;
+    --color-danger-surface: #fff2f4;
+    --color-success: #2d6450;
+    --color-success-surface: #eaf6ef;
+    --color-scrollbar: #98a4b7;
+    --shadow-menu: 0 12px 32px rgb(23 31 51 / 15%);
+  }
+}
+
+*, *::before, *::after {
+  box-sizing: border-box;
+}
+
+body {
+  margin: 0;
+}
+
+.app-shell {
+  min-height: 100dvh;
+}
+
+.showing-board {
+  display: grid;
+  grid-template-rows: auto minmax(0, 1fr);
+  height: 100dvh;
+}
+
+.app-main {
+  min-width: 0;
+}
+
+.showing-board :is(.app-main, .session-content) {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-height: 0;
+}
+
+.app-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.8rem;
+  min-height: 4rem;
+  padding: 0.5rem var(--page-gutter);
+  border-bottom: 1px solid var(--color-border);
+  background: var(--color-surface);
+}
+
+.app-brand, .account {
+  display: flex;
+  align-items: center;
+  gap: 0.65rem;
+}
+
+.app-brand {
+  flex: none;
+  margin: 0;
+  font-size: 1.0625rem;
+  font-weight: 700;
+}
+
+.app-brand svg {
+  flex: none;
+  width: 2rem;
+  height: 2rem;
+}
+
+.account {
+  min-width: 0;
+  color: var(--color-muted);
+  font-size: 0.875rem;
+}
+
+.account-login {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.account .button {
+  flex: none;
+}
+
+.surface {
+  min-width: 0;
+  border: 1px solid var(--color-border);
+  border-radius: 0.9rem;
+  background: var(--color-surface);
+}
+
+.surface-heading {
+  margin: 0;
+  padding: 1.2rem clamp(1rem, 2vw, 1.45rem);
+  border-bottom: 1px solid var(--color-border);
+  font-size: 1.25rem;
+}
+
+.surface-content {
+  padding: 1.25rem clamp(1rem, 2vw, 1.45rem);
+}
+
+.page-title {
+  margin: 0;
+  overflow-wrap: anywhere;
+  font-size: clamp(1.65rem, 4vw, 2.25rem);
+  line-height: 1.16;
+  letter-spacing: -0.025em;
+}
+
+.back-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.2rem;
+  border-radius: 0.3rem;
+  color: var(--color-muted);
+  font-size: 0.875rem;
+  font-weight: 600;
+  text-decoration: none;
+}
+
+.back-link:hover {
+  color: var(--color-accent);
+}
+
+.button, .icon-button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.35rem;
+  min-height: 2.5rem;
+  padding: 0.4rem 0.75rem;
+  border: 1px solid var(--color-border);
+  border-radius: 0.5rem;
+  background: var(--color-surface);
+  color: var(--color-text);
+  font: inherit;
+  font-size: 0.875rem;
+  font-weight: 600;
+  line-height: 1.25;
+  text-align: center;
+  text-decoration: none;
+  cursor: pointer;
+}
+
+.button:hover:not(:disabled), .icon-button:hover:not(:disabled) {
+  background: var(--color-hover);
+}
+
+.icon-button {
+  flex: 0 0 auto;
+  width: 2.25rem;
+  min-height: 2.25rem;
+  padding: 0;
+  border-color: transparent;
+  background: transparent;
+  color: var(--color-muted);
+}
+
+:is(.button, .icon-button, .back-link) svg {
+  flex: 0 0 auto;
+  width: 1.05rem;
+  height: 1.05rem;
+}
+
+.button-primary {
+  border-color: transparent;
+  background: var(--color-primary);
+  color: var(--color-on-primary);
+}
+
+.button-primary:hover:not(:disabled) {
+  background: var(--color-primary-hover);
+}
+
+button:disabled {
+  cursor: default;
+  opacity: 0.6;
+}
+
+:focus-visible {
+  outline: 2px solid var(--color-accent);
+  outline-offset: 2px;
+}
+
+.form-stack {
+  display: grid;
+  gap: 0.9rem;
+}
+
+.form-stack p {
+  margin: 0;
+}
+
+.form-stack label {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 0.35rem;
+  font-size: 0.875rem;
+  font-weight: 600;
+}
+
+.form-stack :is(input, textarea, select) {
+  width: 100%;
+  min-width: 0;
+  min-height: 2.65rem;
+  padding: 0.5rem 0.7rem;
+  border: 1px solid var(--color-field-border);
+  border-radius: 0.45rem;
+  background: var(--color-surface);
+  color: var(--color-text);
+  font: inherit;
+  font-size: 1rem;
+  font-weight: 400;
+}
+
+.form-stack :is(input, textarea)::placeholder {
+  color: var(--color-muted);
+  opacity: 1;
+}
+
+.form-stack textarea {
+  min-height: 4.5rem;
+  line-height: 1.5;
+  resize: vertical;
+}
+
+.form-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.55rem;
+}
+
+[role='alert'] {
+  color: var(--color-danger);
+}
+
+.message {
+  padding: 0.6rem 0.75rem;
+  border-radius: 0.45rem;
+  overflow-wrap: anywhere;
+}
+
+.message[role='alert'] {
+  background: var(--color-danger-surface);
+}
+
+.message[role='status'] {
+  background: var(--color-success-surface);
+  color: var(--color-success);
+}
+
+.tag {
+  width: fit-content;
+  padding: 0.2rem 0.45rem;
+  border-radius: 0.35rem;
+  background: var(--color-hover);
+  color: var(--color-muted);
+  font-size: 0.75rem;
+  font-weight: 600;
+}
+
+@media (max-width: 30rem) {
+  .app-header {
+    min-height: 3.5rem;
+  }
+
+  .app-brand svg {
+    width: 1.75rem;
+    height: 1.75rem;
+  }
+
+  .app-header .button {
+    min-height: 2.15rem;
+  }
+}

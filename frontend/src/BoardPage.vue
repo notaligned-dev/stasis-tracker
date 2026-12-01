@@ -1,41 +1,74 @@
 <script setup lang="ts">
 import { computed, nextTick, onMounted, ref } from 'vue'
 import BoardEditor from './BoardEditor.vue'
+import TaskCard from './TaskCard.vue'
+import TaskPanel from './TaskPanel.vue'
 import TaskMoveForm from './TaskMoveForm.vue'
 import TaskPlacementForm from './TaskPlacementForm.vue'
+import { TaskDrafts } from './TaskDrafts'
 import {
-  createTask, getProject, getProjectBoard, moveTask, placeTask, ProjectRequestError, removePlacement, saveSection, updateTask,
+  createTask, getProject, getProjectBoard, getTask, moveTask, placeTask, ProjectRequestError, removePlacement, saveSection, updateTask,
   type BoardSection, type BoardTask, type Project, type ProjectBoard, type ProjectFields,
 } from './projectApi'
+import { getSession } from './sessionApi'
 
-type Editing = { kind: 'new-section' }
+type InlineEditing = { kind: 'new-section' }
   | { kind: 'rename-section' | 'new-task'; sectionId: number }
-  | { kind: 'edit-task' | 'move-task' | 'place-task' | 'remove-placement'; taskId: number }
+type TaskAction = { kind: 'view-task' | 'move-task' | 'place-task' | 'remove-placement'; taskId: number }
 
 const props = defineProps<{ projectId: string; userId: number }>()
-const emit = defineEmits<{ unauthenticated: [] }>()
+const emit = defineEmits<{ unauthenticated: []; 'session-changed': [] }>()
 const project = ref<Project | null>(null)
 const board = ref<ProjectBoard | null>(null)
 const canManage = computed(() => project.value?.ownerId === props.userId)
 const loading = ref(true)
 const unavailable = ref(false)
 const loadError = ref('')
-const editing = ref<Editing | null>(null)
+const drafts = new TaskDrafts(props.userId)
+const inlineEditing = ref<InlineEditing | null>(null)
+const taskAction = ref<TaskAction | null>(null)
+const editorInitial = ref<ProjectFields | null>(null)
+const editorDraft = ref<Partial<ProjectFields>>()
+const checkingEditor = ref(false)
+const inlineOrigin = ref('')
+const taskOrigin = ref('')
+const placementAttempt = ref(0)
 const pending = ref(false)
-const saveError = ref('')
+const inlineError = ref('')
+const taskError = ref('')
 const notice = ref<{ text: string; role: 'status' | 'alert' } | null>(null)
 const noticeElement = ref<HTMLElement | null>(null)
+const viewEditButton = ref<HTMLButtonElement | null>(null)
 const draggedTaskId = ref<number | null>(null)
 const dropTarget = ref<{ sectionId: number; beforeTaskId: number | null } | null>(null)
+const activeTask = computed(() => {
+  const action = taskAction.value
+  if (!action) return null
+  const section = board.value?.sections.find(({ tasks }) => tasks.some(({ id }) => id === action.taskId))
+  const task = section?.tasks.find(({ id }) => id === action.taskId)
+  return task && section ? { task, section } : null
+})
+const taskActionTitles = {
+  'move-task': 'Перемещение задачи',
+  'place-task': 'Добавление задачи в другой проект',
+  'remove-placement': 'Убрать задачу с доски',
+}
+const panelTitle = computed(() => {
+  const action = taskAction.value
+  if (!activeTask.value || !action) return ''
+  return action.kind === 'view-task' ? activeTask.value.task.name : taskActionTitles[action.kind]
+})
 
 function markUnavailable() {
+  taskAction.value = null
+  inlineEditing.value = null
   project.value = null
   board.value = null
   unavailable.value = true
 }
 
-async function load() {
-  loading.value = true
+async function load({ keepBoard = false, reportError = true } = {}) {
+  if (!keepBoard) loading.value = true
   loadError.value = ''
   try {
     const [details, data] = await Promise.all([getProject(props.projectId), getProjectBoard(props.projectId)])
@@ -46,7 +79,7 @@ async function load() {
       emit('unauthenticated')
     } else if (error instanceof ProjectRequestError && error.code === 'project_not_found') {
       markUnavailable()
-    } else {
+    } else if (reportError) {
       loadError.value = 'Не удалось загрузить доску.'
     }
   } finally {
@@ -54,48 +87,164 @@ async function load() {
   }
 }
 
-function edit(action: Editing | null) {
-  if (!pending.value) {
-    editing.value = action
-    saveError.value = ''
-    notice.value = null
+function beginInline(action: InlineEditing, origin: string) {
+  if (pending.value || inlineEditing.value) return
+  inlineOrigin.value = origin
+  inlineEditing.value = action
+  inlineError.value = ''
+  notice.value = null
+}
+
+function resetTaskEditor() {
+  editorInitial.value = null
+  editorDraft.value = undefined
+  checkingEditor.value = false
+  taskError.value = ''
+}
+
+function openTask(action: TaskAction, origin: string) {
+  if (pending.value) return
+  if (taskAction.value?.kind === action.kind && taskAction.value.taskId === action.taskId) return
+  resetTaskEditor()
+  taskOrigin.value = origin
+  taskAction.value = action
+}
+
+async function restoreFocus(id: string) {
+  await nextTick()
+  const target = document.getElementById(id) ?? document.getElementById('board-title')
+  target?.focus()
+}
+
+function cancelInline() {
+  if (pending.value) return
+  inlineEditing.value = null
+  inlineError.value = ''
+  void restoreFocus(inlineOrigin.value)
+}
+
+function closeTask() {
+  if (pending.value) return
+  taskAction.value = null
+  resetTaskEditor()
+  void restoreFocus(taskOrigin.value)
+}
+
+async function verifyEditorAccount() {
+  const accountId = props.userId
+  const session = await getSession()
+  if (session?.id !== accountId) throw new ProjectRequestError(409, 'session_changed')
+  return accountId
+}
+
+async function beginTaskEdit() {
+  const action = taskAction.value
+  if (pending.value || checkingEditor.value || action?.kind !== 'view-task') return
+  checkingEditor.value = true
+  taskError.value = ''
+  try {
+    const task = await getTask(props.projectId, action.taskId)
+    if (taskAction.value !== action) return
+    await verifyEditorAccount()
+    if (taskAction.value !== action) return
+    if (!activeTask.value) return
+    const fields = { name: task.name, description: task.description }
+    Object.assign(activeTask.value.task, fields)
+    editorDraft.value = drafts.read(task.id)
+    editorInitial.value = fields
+  } catch (error) {
+    if (taskAction.value !== action) return
+    const failure = error instanceof ProjectRequestError ? error : undefined
+    if (failure?.code === 'session_changed') {
+      emit('session-changed')
+    } else if (failure?.status === 401) {
+      emit('unauthenticated')
+    } else if (failure?.code === 'project_not_found') {
+      markUnavailable()
+    } else if (failure?.code === 'task_not_found') {
+      closeTask()
+      notice.value = { text: 'Доска или задача недоступна.', role: 'alert' }
+      await load({ keepBoard: true })
+    } else {
+      taskError.value = 'Не удалось открыть редактор задачи. Попробуйте ещё раз.'
+    }
+  } finally {
+    if (taskAction.value === action) {
+      checkingEditor.value = false
+      if (taskError.value) {
+        await nextTick()
+        if (taskAction.value === action) viewEditButton.value?.focus()
+      }
+    }
   }
 }
 
-async function save(write: () => Promise<void>) {
+function updateDraft(taskId: number, draft: Partial<ProjectFields>) {
+  editorDraft.value = draft
+  drafts.write(taskId, draft)
+}
+
+async function cancelTaskEdit(taskId: number) {
+  drafts.write(taskId)
+  resetTaskEditor()
+  await nextTick()
+  viewEditButton.value?.focus()
+}
+
+async function save(write: () => Promise<string | void>, confirmation: string, scope: 'inline' | 'task' = 'inline') {
   if (pending.value) return
 
   pending.value = true
-  saveError.value = ''
+  const isTask = scope === 'task'
+  const errorMessage = isTask ? taskError : inlineError
+  errorMessage.value = ''
+  let focus: string | undefined
   try {
-    await write()
-    editing.value = null
+    focus = (await write()) ?? (isTask ? taskOrigin.value : inlineOrigin.value)
+    if (isTask) {
+      taskAction.value = null
+      resetTaskEditor()
+    } else {
+      inlineEditing.value = null
+    }
+    notice.value = { text: confirmation, role: 'status' }
   } catch (error) {
     const failure = error instanceof ProjectRequestError ? error : undefined
-    const action = editing.value?.kind
-    if (failure?.status === 401) {
+    const action = isTask ? taskAction.value?.kind : undefined
+    if (failure?.code === 'session_changed') {
+      emit('session-changed')
+    } else if (failure?.status === 401) {
       emit('unauthenticated')
     } else if (failure?.code === 'project_not_found' && action === 'place-task') {
-      saveError.value = 'Доска или задача недоступна.'
-      await load()
+      errorMessage.value = 'Доска или задача недоступна.'
+      await load({ keepBoard: true, reportError: false })
+      placementAttempt.value++
+      if (!activeTask.value) {
+        taskAction.value = null
+        notice.value = { text: errorMessage.value, role: 'alert' }
+        focus = taskOrigin.value
+      }
     } else if (failure?.code === 'project_not_found') {
       markUnavailable()
-    } else if (failure?.code === 'task_not_found' && (action === 'place-task' || action === 'remove-placement')) {
-      editing.value = null
+    } else if (failure?.code === 'task_not_found' && isTask) {
+      taskAction.value = null
+      resetTaskEditor()
       notice.value = { text: 'Доска или задача недоступна.', role: 'alert' }
-      await load()
+      await load({ keepBoard: true })
+      focus = taskOrigin.value
     } else if (failure?.code === 'placement_exists') {
-      saveError.value = 'Задача уже есть на выбранной доске.'
+      errorMessage.value = 'Задача уже есть на выбранной доске.'
     } else if (failure?.code === 'last_accessible_placement') {
-      saveError.value = 'У вас должна остаться другая доступная доска с этой задачей.'
+      errorMessage.value = 'У вас должна остаться другая доступная доска с этой задачей.'
     } else if (failure?.status === 400) {
-      saveError.value = 'Проверьте заполненные поля.'
+      errorMessage.value = 'Проверьте заполненные поля.'
     } else {
-      saveError.value = 'Не удалось сохранить изменения. Попробуйте ещё раз.'
+      errorMessage.value = 'Не удалось сохранить изменения. Попробуйте ещё раз.'
     }
   } finally {
     pending.value = false
   }
+  if (focus !== undefined) await restoreFocus(focus)
 }
 
 function addSection(fields: Partial<ProjectFields>) {
@@ -104,7 +253,7 @@ function addSection(fields: Partial<ProjectFields>) {
   void save(async () => {
     const section = await saveSection(props.projectId, name)
     board.value?.sections.push({ ...section, tasks: [] })
-  })
+  }, 'Колонка добавлена.')
 }
 
 function renameSection(section: BoardSection, fields: Partial<ProjectFields>) {
@@ -112,40 +261,43 @@ function renameSection(section: BoardSection, fields: Partial<ProjectFields>) {
   if (name === undefined) return
   void save(async () => {
     section.name = (await saveSection(props.projectId, name, section.id)).name
-  })
+  }, 'Название колонки сохранено.')
 }
 
 function addTask(section: BoardSection, fields: Partial<ProjectFields>) {
   void save(async () => {
-    section.tasks.push(await createTask(props.projectId, { ...fields, sectionId: section.id }))
-  })
+    const task = await createTask(props.projectId, { ...fields, sectionId: section.id })
+    section.tasks.push(task)
+    return 'task-title-' + task.id
+  }, 'Задача создана.')
 }
 
 function editTask(task: BoardTask, fields: Partial<ProjectFields>) {
+  const savedDraft = editorDraft.value
   void save(async () => {
-    Object.assign(task, await updateTask(props.projectId, task.id, fields))
-  })
+    const accountId = await verifyEditorAccount()
+    Object.assign(task, await updateTask(props.projectId, task.id, fields, accountId))
+    drafts.clearSaved(task.id, savedDraft)
+  }, 'Задача сохранена.', 'task')
 }
 
 function addPlacement(taskId: number, targetProjectId: number, sectionId: number) {
   void save(async () => {
     await placeTask(props.projectId, taskId, targetProjectId, sectionId)
-    notice.value = { text: 'Задача добавлена в другой проект.', role: 'status' }
-  })
+  }, 'Задача добавлена в другой проект.', 'task')
 }
 
 function unplaceTask(section: BoardSection, taskId: number) {
   void save(async () => {
     await removePlacement(props.projectId, taskId)
     section.tasks = section.tasks.filter(({ id }) => id !== taskId)
-    notice.value = { text: 'Размещение убрано с доски.', role: 'status' }
-  })
+    return 'add-task-' + section.id
+  }, 'Размещение убрано с доски.', 'task')
 }
 
-async function moveCard(taskId: number, sectionId: number, beforeTaskId: number | null) {
+async function moveCard(taskId: number, sectionId: number, beforeTaskId: number | null, fromForm = false) {
   if (pending.value) return
 
-  const fromForm = editing.value?.kind === 'move-task'
   pending.value = true
   notice.value = null
   try {
@@ -172,19 +324,23 @@ async function moveCard(taskId: number, sectionId: number, beforeTaskId: number 
     }
   } finally {
     if (notice.value) {
-      editing.value = null
-      await load()
+      if (fromForm) taskAction.value = null
+      await load({ keepBoard: true })
     }
     pending.value = false
   }
   if (fromForm) {
-    await nextTick()
-    noticeElement.value?.focus()
+    if (notice.value?.role === 'status') {
+      await restoreFocus('task-title-' + taskId)
+    } else {
+      await nextTick()
+      noticeElement.value?.focus()
+    }
   }
 }
 
 function startDrag(event: DragEvent, taskId: number) {
-  if (pending.value || editing.value || !event.dataTransfer) {
+  if (pending.value || inlineEditing.value || !event.dataTransfer) {
     event.preventDefault()
     return
   }
@@ -230,176 +386,294 @@ onMounted(load)
 </script>
 
 <template>
-  <section class="board">
-    <a :href="'/projects/' + projectId">К проекту</a>
-    <p v-if="loading" role="status">Загрузка доски…</p>
-    <p v-else-if="unavailable" role="alert">Проект недоступен.</p>
-    <template v-else-if="loadError">
-      <p ref="noticeElement" role="alert" tabindex="-1">{{ notice?.text }} {{ loadError }}</p>
-      <button type="button" @click="load">Повторить</button>
-    </template>
-    <template v-else-if="board && project">
-      <div class="board-header">
-        <h2>Доска проекта «{{ project.name }}»</h2>
-        <button v-if="canManage && editing?.kind !== 'new-section'" type="button" :disabled="pending"
-          @click="edit({ kind: 'new-section' })">Добавить колонку</button>
+  <div class="board-layout" :class="{ 'with-task-panel': activeTask && !loadError }">
+    <section class="board" aria-label="Доска проекта" @keydown.esc="inlineEditing && cancelInline()">
+      <div class="board-toolbar">
+        <a class="back-link" :href="'/projects/' + projectId">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true">
+            <path d="m14 7-5 5 5 5" />
+          </svg>
+          К проекту
+        </a>
+        <p v-if="notice && !loading && !unavailable && !loadError" ref="noticeElement"
+          class="message board-notice" :role="notice.role" tabindex="-1">{{ notice.text }}</p>
       </div>
-      <p v-if="notice" ref="noticeElement" :role="notice.role" tabindex="-1">{{ notice.text }}</p>
-      <BoardEditor v-if="editing?.kind === 'new-section'" class="new-section"
-        title="Новая колонка" submit-label="Создать колонку"
-        :pending="pending" :error="saveError" @submit="addSection" @cancel="edit(null)" />
-      <div class="columns" @dragleave="leaveColumns">
-        <section v-for="section in board.sections" :key="section.id" class="column"
-          :aria-labelledby="'section-' + section.id"
-          @dragover="allowDrop($event, section.id, null)" @drop="dropCard($event, section.id, null)">
-          <h3 :id="'section-' + section.id">{{ section.name }}</h3>
-          <BoardEditor v-if="editing?.kind === 'rename-section' && editing.sectionId === section.id"
-            title="Переименование колонки" submit-label="Сохранить название колонки" :initial="section"
-            :pending="pending" :error="saveError" @submit="renameSection(section, $event)" @cancel="edit(null)" />
-          <button v-else-if="canManage" type="button" :disabled="pending"
-            @click="edit({ kind: 'rename-section', sectionId: section.id })">Переименовать колонку</button>
+      <p v-if="loading" role="status">Загрузка доски…</p>
+      <p v-else-if="unavailable" class="message" role="alert">Проект недоступен.</p>
+      <template v-else-if="loadError">
+        <p ref="noticeElement" class="message" role="alert" tabindex="-1">{{ notice?.text }} {{ loadError }}</p>
+        <button class="button" type="button" @click="load()">Повторить</button>
+      </template>
+      <template v-else-if="board && project">
+        <div class="board-header">
+          <h2 id="board-title" class="page-title" tabindex="-1">{{ project.name }}</h2>
+          <button v-if="canManage" id="add-section" class="button" type="button" :disabled="pending || !!inlineEditing"
+            @click="beginInline({ kind: 'new-section' }, 'add-section')">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true">
+              <path d="M12 5v14M5 12h14" />
+            </svg>
+            Добавить колонку
+          </button>
+        </div>
+        <BoardEditor v-if="inlineEditing?.kind === 'new-section'" class="new-section"
+          title="Новая колонка" submit-label="Создать колонку"
+          :pending="pending" :error="inlineError" @submit="addSection" @cancel="cancelInline" />
 
-          <article v-for="task in section.tasks" :key="task.id" class="task"
-            :class="{ 'drop-before': dropTarget?.beforeTaskId === task.id }"
-            :draggable="!pending && !editing"
-            @dragstart="startDrag($event, task.id)" @dragend="endDrag"
-            @dragover.stop="allowDrop($event, section.id, task.id)" @drop.stop="dropCard($event, section.id, task.id)">
-            <h4>{{ task.name }}</h4>
-            <small>ID {{ task.id }}</small>
-            <BoardEditor v-if="editing?.kind === 'edit-task' && editing.taskId === task.id"
-              title="Редактирование задачи" submit-label="Сохранить задачу" :initial="task" task
-              :pending="pending" :error="saveError" @submit="editTask(task, $event)" @cancel="edit(null)" />
-            <template v-else>
-              <p v-if="task.description">{{ task.description }}</p>
-              <TaskMoveForm v-if="editing?.kind === 'move-task' && editing.taskId === task.id"
-                :task="task" :sections="board.sections" :pending="pending"
-                @submit="(sectionId, beforeTaskId) => moveCard(task.id, sectionId, beforeTaskId)" @cancel="edit(null)" />
-              <TaskPlacementForm v-else-if="editing?.kind === 'place-task' && editing.taskId === task.id"
-                :source-id="projectId" :pending="pending" :error="saveError"
-                @submit="(targetId, sectionId) => addPlacement(task.id, targetId, sectionId)"
-                @change="saveError = ''" @cancel="edit(null)" @unauthenticated="emit('unauthenticated')" />
-              <form v-else-if="editing?.kind === 'remove-placement' && editing.taskId === task.id"
-                aria-label="Удаление размещения задачи" @submit.prevent="unplaceTask(section, task.id)">
-                <p>Убрать задачу с этой доски?</p>
-                <div class="task-actions">
-                  <button type="submit" :disabled="pending">Убрать размещение</button>
-                  <button type="button" :disabled="pending" @click="edit(null)">Отмена</button>
-                </div>
-                <p v-if="saveError" role="alert">{{ saveError }}</p>
-              </form>
-              <div v-else class="task-actions">
-                <button type="button" :disabled="pending" :aria-label="'Редактировать задачу «' + task.name + '»'"
-                  @click="edit({ kind: 'edit-task', taskId: task.id })">Редактировать</button>
-                <button type="button" :disabled="pending" :aria-label="'Переместить задачу «' + task.name + '»'"
-                  @click="edit({ kind: 'move-task', taskId: task.id })">Переместить</button>
-                <button type="button" :disabled="pending"
-                  @click="edit({ kind: 'place-task', taskId: task.id })">Добавить в другой проект</button>
-                <button type="button" :disabled="pending"
-                  @click="edit({ kind: 'remove-placement', taskId: task.id })">Убрать с доски</button>
-              </div>
-            </template>
-          </article>
+        <div class="columns" role="region" aria-label="Колонки доски" tabindex="0" @dragleave="leaveColumns">
+          <section v-for="section in board.sections" :key="section.id" class="column"
+            :aria-labelledby="'section-' + section.id"
+            @dragover="allowDrop($event, section.id, null)" @drop="dropCard($event, section.id, null)">
+            <div class="column-header">
+              <h3 :id="'section-' + section.id">{{ section.name }}</h3>
+              <span class="column-count" :aria-label="'Количество задач: ' + section.tasks.length">{{ section.tasks.length }}</span>
+              <button v-if="canManage" :id="'rename-section-' + section.id" class="icon-button column-rename"
+                type="button" title="Переименовать колонку" aria-label="Переименовать колонку" :disabled="pending || !!inlineEditing"
+                @click="beginInline({ kind: 'rename-section', sectionId: section.id }, 'rename-section-' + section.id)">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true">
+                  <path d="M5 16v3h3l10-10-3-3L5 16Zm8-8 3 3" />
+                </svg>
+              </button>
+            </div>
+            <BoardEditor v-if="inlineEditing?.kind === 'rename-section' && inlineEditing.sectionId === section.id"
+              title="Переименование колонки" submit-label="Сохранить название колонки" :initial="section"
+              :pending="pending" :error="inlineError" @submit="renameSection(section, $event)" @cancel="cancelInline" />
+            <BoardEditor v-if="inlineEditing?.kind === 'new-task' && inlineEditing.sectionId === section.id" class="new-task"
+              title="Новая задача" submit-label="Создать задачу" task
+              :pending="pending" :error="inlineError" @submit="addTask(section, $event)" @cancel="cancelInline" />
+            <button v-else :id="'add-task-' + section.id" class="button column-add" type="button" :disabled="pending || !!inlineEditing"
+              @click="beginInline({ kind: 'new-task', sectionId: section.id }, 'add-task-' + section.id)">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true">
+                <path d="M12 5v14M5 12h14" />
+              </svg>
+              Добавить задачу
+            </button>
 
-          <div v-if="draggedTaskId !== null" class="drop-end"
-            :class="{ 'drop-end-active': dropTarget?.sectionId === section.id && dropTarget.beforeTaskId === null }">
-            В конец колонки
-          </div>
-          <BoardEditor v-if="editing?.kind === 'new-task' && editing.sectionId === section.id"
-            title="Новая задача" submit-label="Создать задачу" task
-            :pending="pending" :error="saveError" @submit="addTask(section, $event)" @cancel="edit(null)" />
-          <button v-else type="button" :disabled="pending"
-            @click="edit({ kind: 'new-task', sectionId: section.id })">Добавить задачу</button>
-        </section>
-      </div>
-    </template>
-  </section>
+            <TaskCard v-for="task in section.tasks" :key="task.id" :task="task" :disabled="pending"
+              :selected="activeTask?.task.id === task.id"
+              :class="{ 'drop-before': dropTarget?.beforeTaskId === task.id }"
+              :draggable="!pending && !inlineEditing"
+              @open="openTask({ kind: 'view-task', taskId: task.id }, 'task-title-' + task.id)"
+              @action="openTask({ kind: $event, taskId: task.id }, 'task-actions-' + task.id)"
+              @dragstart="startDrag($event, task.id)" @dragend="endDrag"
+              @dragover.stop="allowDrop($event, section.id, task.id)" @drop.stop="dropCard($event, section.id, task.id)" />
+            <div v-if="draggedTaskId !== null" class="drop-end"
+              :class="{ 'drop-end-active': dropTarget?.sectionId === section.id && dropTarget.beforeTaskId === null }">
+              В конец колонки
+            </div>
+          </section>
+        </div>
+
+      </template>
+    </section>
+    <TaskPanel v-if="activeTask && taskAction && board && !loadError" id="task-panel"
+      :key="taskAction.kind + '-' + taskAction.taskId" :title="panelTitle" :task-name="activeTask.task.name"
+      :task-id="activeTask.task.id" :section="activeTask.section.name" :pending="pending"
+      :editing="taskAction.kind === 'view-task' && !!editorInitial" @dismiss="closeTask">
+      <template v-if="taskAction.kind === 'view-task'">
+        <BoardEditor v-if="editorInitial"
+          title="Редактирование задачи" submit-label="Сохранить задачу" :initial="editorInitial" :draft="editorDraft" task pane
+          :pending="pending" :error="taskError" @draft="updateDraft(activeTask.task.id, $event)"
+          @submit="editTask(activeTask.task, $event)" @cancel="cancelTaskEdit(activeTask.task.id)" />
+        <template v-else>
+          <h4 class="description-title">Описание</h4>
+          <p v-if="activeTask.task.description" class="full-description" tabindex="0">{{ activeTask.task.description }}</p>
+          <p v-else class="empty-description">Описание пока не добавлено.</p>
+          <p v-if="taskError" class="message" role="alert">{{ taskError }}</p>
+        </template>
+      </template>
+      <TaskMoveForm v-else-if="taskAction.kind === 'move-task'" :task="activeTask.task" :sections="board.sections" :pending="pending"
+        @submit="(sectionId, beforeTaskId) => activeTask && moveCard(activeTask.task.id, sectionId, beforeTaskId, true)" @cancel="closeTask" />
+      <TaskPlacementForm v-else-if="taskAction.kind === 'place-task'" :key="placementAttempt"
+        :source-id="projectId" :pending="pending" :error="taskError"
+        @submit="(targetId, sectionId) => activeTask && addPlacement(activeTask.task.id, targetId, sectionId)"
+        @change="taskError = ''" @cancel="closeTask" @unauthenticated="emit('unauthenticated')" />
+      <form v-else-if="taskAction.kind === 'remove-placement'" class="form-stack"
+        aria-label="Удаление размещения задачи" @submit.prevent="unplaceTask(activeTask.section, activeTask.task.id)">
+        <p>Убрать задачу с этой доски?</p>
+        <div class="form-actions">
+          <button class="button button-primary" type="submit" :disabled="pending">
+            {{ pending ? 'Сохранение…' : 'Убрать размещение' }}
+          </button>
+          <button class="button" type="button" :disabled="pending" @click="closeTask">Отмена</button>
+        </div>
+        <p v-if="taskError" class="message" role="alert">{{ taskError }}</p>
+      </form>
+      <template v-if="taskAction.kind === 'view-task' && !editorInitial" #footer>
+        <button ref="viewEditButton" class="button button-primary" type="button" :disabled="checkingEditor || pending"
+          @click="beginTaskEdit">{{ checkingEditor ? 'Открываем редактор…' : 'Редактировать' }}</button>
+      </template>
+    </TaskPanel>
+  </div>
 </template>
 
 <style scoped>
+.board-layout {
+  display: grid;
+  flex: 1;
+  grid-template-columns: minmax(0, 1fr);
+  grid-template-rows: minmax(0, 1fr);
+  min-width: 0;
+  min-height: 0;
+}
+
+.with-task-panel {
+  grid-template-columns: minmax(0, 1fr) clamp(22rem, 30vw, 27rem);
+}
+
 .board {
-  border-block-start: 1px solid color-mix(in srgb, currentColor 25%, transparent);
-  margin-block-start: 1rem;
-  padding-block-start: 1rem;
+  min-width: 0;
+  min-height: 0;
+  padding: clamp(1rem, 2vw, 1.6rem) var(--page-gutter) 1.5rem;
+  overflow: auto;
+  overscroll-behavior: contain;
+}
+
+.board-toolbar {
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr);
+  align-items: center;
+  gap: 0.65rem;
+  min-block-size: 3rem;
 }
 
 .board-header {
   display: flex;
-  align-items: center;
+  align-items: flex-start;
   justify-content: space-between;
   flex-wrap: wrap;
-  gap: 0.5rem;
-  margin-block: 1rem;
+  gap: 0.75rem;
+  margin-block: 0.65rem 1.35rem;
+}
+
+.board-header h2 {
+  min-width: 0;
+}
+
+.board-notice {
+  justify-self: end;
+  max-inline-size: 100%;
+  margin: 0;
+  padding: 0.3rem 0.6rem;
+  font-size: 0.875rem;
+  line-height: 1.35;
 }
 
 .columns {
   display: flex;
-  align-items: flex-start;
-  gap: 0.75rem;
-  overflow-x: auto;
+  align-items: stretch;
+  gap: 0.85rem;
+  margin-inline: -0.25rem;
   padding: 0.25rem 0.25rem 0.75rem;
+  overflow-x: auto;
+  scrollbar-color: var(--color-scrollbar) transparent;
 }
 
 .column {
   display: grid;
-  gap: 0.75rem;
-  flex: 1 0 min(16rem, 80%);
+  align-content: start;
+  gap: 0.55rem;
+  flex: 1 0 min(17rem, 88%);
   min-width: 0;
-  padding: 0.75rem;
-  border-radius: 0.5rem;
-  background: color-mix(in srgb, currentColor 6%, Canvas);
+  max-width: 26rem;
+  min-height: 18rem;
+  padding: 0.65rem;
+  border: 1px solid var(--color-border);
+  border-radius: 0.85rem;
+  background: var(--color-column);
 }
 
-.task {
-  display: grid;
-  justify-items: start;
-  gap: 0.5rem;
-  padding: 0.75rem;
+.column-header {
+  display: flex;
+  align-items: center;
+  gap: 0.45rem;
+  min-height: 2rem;
+  padding-inline-start: 0.2rem;
+}
+
+.column-header h3 {
   min-width: 0;
-  border-radius: 0.375rem;
-  background: Canvas;
-}
-
-.task[draggable='true'] {
-  cursor: grab;
-}
-
-.task.drop-before {
-  box-shadow: 0 -3px Highlight;
-}
-
-.drop-end {
-  padding: 0.5rem;
-  border: 1px dashed currentColor;
-  border-radius: 0.375rem;
-}
-
-.drop-end-active {
-  color: Highlight;
-  outline: 2px solid Highlight;
-}
-
-.board h2, .column h3, .task h4, .task p {
   margin: 0;
   overflow-wrap: anywhere;
+  font-size: 1rem;
+  line-height: 1.35;
 }
 
-.task p {
-  white-space: pre-wrap;
+.column-count {
+  min-width: 1.3rem;
+  padding: 0.1rem 0.3rem;
+  border-radius: 0.4rem;
+  background: var(--color-hover);
+  color: var(--color-muted);
+  font-size: 0.75rem;
+  font-variant-numeric: tabular-nums;
+  text-align: center;
 }
 
-.task-actions {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 0.5rem;
+.column-rename {
+  margin-inline-start: auto;
 }
 
-.task form {
-  width: 100%;
+.column .column-add {
+  justify-content: flex-start;
   min-width: 0;
+  border-color: transparent;
+  background: transparent;
+  color: var(--color-accent);
+}
+
+.column .column-add:hover:not(:disabled) {
+  background: var(--color-hover);
+}
+
+.new-task, .new-section {
+  min-width: 0;
+  padding: 0.75rem;
+  border: 1px solid var(--color-border);
+  border-radius: 0.7rem;
+  background: var(--color-surface);
 }
 
 .new-section {
-  max-width: 20rem;
-  margin-block: 1rem;
+  max-width: 25rem;
+  margin-block: 0 1rem;
+}
+
+.drop-end {
+  padding: 0.45rem 0.6rem;
+  border: 1px dashed var(--color-muted);
+  border-radius: 0.5rem;
+  color: var(--color-muted);
+  font-size: 0.875rem;
+}
+
+.drop-end-active {
+  outline: 2px solid var(--color-accent);
+  color: var(--color-accent);
+}
+
+.description-title {
+  margin: 0 0 0.65rem;
+  font-size: 0.875rem;
+}
+
+.full-description, .empty-description {
+  margin: 0;
+  overflow-wrap: anywhere;
+  line-height: 1.55;
+}
+
+.full-description {
+  white-space: pre-wrap;
+}
+
+.empty-description {
+  color: var(--color-muted);
+}
+
+@media (max-width: 46rem) {
+  .with-task-panel {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: minmax(0, 1fr) minmax(0, 1.1fr);
+  }
 }
 </style>

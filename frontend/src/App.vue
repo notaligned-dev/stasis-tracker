@@ -1,36 +1,59 @@
 <script setup lang="ts">
-import { onMounted, onUnmounted, ref } from 'vue'
+import { computed, onMounted, onUnmounted, ref } from 'vue'
 import BoardPage from './BoardPage.vue'
 import ProjectsPage from './ProjectsPage.vue'
-
-type User = { id: number; login: string }
+import { getSession, type User } from './sessionApi'
+import './app-theme.css'
 
 const user = ref<User | null>(null)
 const sessionReady = ref(false)
 const pending = ref(false)
+const checkingSession = ref(false)
+const pageHidden = ref(document.hidden)
+const sessionVisible = computed(() => !checkingSession.value && !pageHidden.value)
 const login = ref('')
 const password = ref('')
 const error = ref('')
 const boardProjectId = window.location.pathname.match(/^\/projects\/([1-9]\d*)\/board\/?$/)?.[1]
+const sessionChangeKey = 'stasis.session-change'
+let sessionCheck = 0
+let refreshAfterAction = false
 
 async function checkSession() {
-  pending.value = true
+  if (pending.value || checkingSession.value) return
+  const check = ++sessionCheck
+  checkingSession.value = true
   error.value = ''
 
   try {
-    const response = await fetch('/api/auth/me')
-    if (response.status === 401) {
-      user.value = null
-    } else if (response.ok) {
-      user.value = await response.json()
-    } else {
-      throw new Error('Session check failed')
-    }
+    const current = await getSession()
+    if (check !== sessionCheck) return
+    user.value = current
     sessionReady.value = true
   } catch {
-    error.value = 'Не удалось проверить сессию. Попробуйте ещё раз.'
+    if (check === sessionCheck) {
+      user.value = null
+      sessionReady.value = false
+      error.value = 'Не удалось проверить сессию. Попробуйте ещё раз.'
+    }
   } finally {
-    pending.value = false
+    if (check === sessionCheck) checkingSession.value = false
+  }
+}
+
+function announceSessionChange() {
+  try {
+    window.localStorage.setItem(sessionChangeKey, String(Date.now()) + ':' + Math.random())
+  } catch {
+    // Returning to a tab still checks the session when browser storage is unavailable.
+  }
+}
+
+function finishSessionAction() {
+  pending.value = false
+  if (refreshAfterAction) {
+    refreshAfterAction = false
+    sessionChanged()
   }
 }
 
@@ -60,6 +83,7 @@ async function signIn() {
       error.value = 'Неверный логин или пароль.'
     } else if (response.ok) {
       user.value = await response.json()
+      announceSessionChange()
     } else {
       throw new Error('Login request failed')
     }
@@ -67,7 +91,7 @@ async function signIn() {
     error.value = 'Не удалось войти. Попробуйте ещё раз.'
   } finally {
     password.value = ''
-    pending.value = false
+    finishSessionAction()
   }
 }
 
@@ -82,121 +106,149 @@ async function signOut() {
     }
     user.value = null
     login.value = ''
+    announceSessionChange()
   } catch {
     error.value = 'Не удалось выйти. Попробуйте ещё раз.'
   } finally {
-    pending.value = false
+    finishSessionAction()
   }
 }
 
-function sessionExpired() {
+function invalidateSession() {
+  sessionCheck++
+  checkingSession.value = false
   user.value = null
+}
+
+function sessionExpired() {
+  invalidateSession()
   error.value = 'Сессия завершилась. Войдите снова.'
 }
 
-function restoreSession(event: PageTransitionEvent) {
-  if (event.persisted) {
-    user.value = null
-    sessionReady.value = false
+function sessionChanged() {
+  invalidateSession()
+  sessionReady.value = false
+  if (pending.value) {
+    refreshAfterAction = true
+  } else if (!document.hidden) {
     void checkSession()
   }
 }
 
+function refreshVisibleSession() {
+  pageHidden.value = document.hidden
+  if (!pageHidden.value && (user.value || !sessionReady.value)) void checkSession()
+}
+
+function restoreSession(event: PageTransitionEvent) {
+  if (event.persisted) sessionChanged()
+}
+
+function onStorage(event: StorageEvent) {
+  if (event.key === sessionChangeKey) sessionChanged()
+}
+
 onMounted(() => {
   window.addEventListener('pageshow', restoreSession)
+  window.addEventListener('focus', refreshVisibleSession)
+  window.addEventListener('storage', onStorage)
+  document.addEventListener('visibilitychange', refreshVisibleSession)
   void checkSession()
 })
-onUnmounted(() => window.removeEventListener('pageshow', restoreSession))
+onUnmounted(() => {
+  sessionCheck++
+  window.removeEventListener('pageshow', restoreSession)
+  window.removeEventListener('focus', refreshVisibleSession)
+  window.removeEventListener('storage', onStorage)
+  document.removeEventListener('visibilitychange', refreshVisibleSession)
+})
 </script>
 
 <template>
-  <main :class="{ 'signed-in': user, 'showing-board': user && boardProjectId }">
-    <h1>Stasis Tracker</h1>
-
-    <p v-if="error" role="alert">{{ error }}</p>
-
-    <template v-if="!sessionReady">
-      <p v-if="pending" role="status">Проверяем сессию…</p>
-      <button v-else type="button" @click="checkSession">Повторить</button>
-    </template>
-
-    <template v-else-if="user">
-      <div class="account">
-        <p>Вы вошли как <strong>{{ user.login }}</strong>.</p>
-        <button type="button" :disabled="pending" @click="signOut">Выйти</button>
+  <div class="app-shell" :class="{ 'showing-board': user && boardProjectId }">
+    <header class="app-header">
+      <h1 class="app-brand">
+        <svg viewBox="0 0 32 32" aria-hidden="true">
+          <rect width="32" height="32" rx="8" fill="var(--color-primary)" />
+          <path d="M10 10v12m6-12v12m6-12v8" stroke="var(--color-on-primary)" stroke-width="2.6" stroke-linecap="round" />
+        </svg>
+        Stasis Tracker
+      </h1>
+      <div v-if="user && sessionVisible" class="account">
+        <span class="account-login" :title="user.login">{{ user.login }}</span>
+        <button class="button" type="button" :disabled="pending" @click="signOut">Выйти</button>
       </div>
-      <BoardPage
-        v-if="boardProjectId"
-        :key="user.id"
-        :user-id="user.id"
-        :project-id="boardProjectId"
-        @unauthenticated="sessionExpired"
-      />
-      <ProjectsPage v-else :key="user.id" :user-id="user.id" @unauthenticated="sessionExpired" />
-    </template>
+    </header>
 
-    <form v-else @submit.prevent="signIn">
-      <label for="login">Логин</label>
-      <input id="login" v-model="login" name="login" autocomplete="username" :disabled="pending" required>
+    <main class="app-main">
+      <section v-if="!sessionReady" class="surface login-panel" aria-label="Сессия">
+        <p v-if="checkingSession || pending" role="status">Проверяем сессию…</p>
+        <template v-else>
+          <p v-if="error" class="message" role="alert">{{ error }}</p>
+          <button class="button" type="button" @click="checkSession()">Повторить</button>
+        </template>
+      </section>
 
-      <label for="password">Пароль</label>
-      <input
-        id="password"
-        v-model="password"
-        name="password"
-        type="password"
-        autocomplete="current-password"
-        :disabled="pending"
-        required
-      >
+      <div v-else-if="user" v-show="sessionVisible" class="session-content">
+        <p v-if="error" class="message app-error" role="alert">{{ error }}</p>
+        <BoardPage
+          v-if="boardProjectId"
+          :key="user.id"
+          :user-id="user.id"
+          :project-id="boardProjectId"
+          @unauthenticated="sessionExpired"
+          @session-changed="sessionChanged"
+        />
+        <ProjectsPage v-else :key="user.id" :user-id="user.id" @unauthenticated="sessionExpired" />
+      </div>
 
-      <button type="submit" :disabled="pending">Войти</button>
-    </form>
-  </main>
+      <section v-else class="surface login-panel" aria-labelledby="login-title">
+        <h2 id="login-title">Вход</h2>
+        <form class="form-stack" @submit.prevent="signIn">
+          <label>
+            Логин
+            <input v-model="login" name="login" autocomplete="username" placeholder="Введите логин" :disabled="pending" required>
+          </label>
+          <label>
+            Пароль
+            <input v-model="password" name="password" type="password" autocomplete="current-password"
+              placeholder="Введите пароль" :disabled="pending" required>
+          </label>
+          <p v-if="error" class="message" role="alert">{{ error }}</p>
+          <button class="button button-primary" type="submit" :disabled="pending">{{ pending ? 'Вход…' : 'Войти' }}</button>
+        </form>
+      </section>
+    </main>
+  </div>
 </template>
 
-<style>
-:root {
-  color-scheme: light dark;
-  font-family: system-ui, sans-serif;
+<style scoped>
+.login-panel {
+  max-width: 26.5rem;
+  margin: clamp(2rem, 6vw, 5rem) auto 2rem;
+  padding: clamp(1.25rem, 3vw, 1.75rem);
 }
 
-main {
-  max-width: 26rem;
-  margin: 4rem auto;
-  padding: 0 1rem;
+.login-panel h2 {
+  margin: 0 0 1.4rem;
+  font-size: 1.875rem;
 }
 
-main.signed-in {
-  max-width: 44rem;
-  margin-top: 2rem;
+.login-panel > p:first-child {
+  margin-top: 0;
 }
 
-main.showing-board {
-  max-width: 80rem;
+.login-panel .button-primary {
+  margin-top: 0.35rem;
 }
 
-.account {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: space-between;
-  gap: 0.5rem;
+.app-error {
+  margin: 0.5rem var(--page-gutter);
 }
 
-form {
-  display: grid;
-  gap: 0.75rem;
-}
-
-input,
-textarea,
-button {
-  padding: 0.5rem 0.75rem;
-  font: inherit;
-}
-
-form button {
-  justify-self: start;
+@media (max-width: 30rem) {
+  .login-panel {
+    margin-inline: var(--page-gutter);
+  }
 }
 </style>

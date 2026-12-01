@@ -61,8 +61,12 @@ export function createTask(projectId: string, fields: Partial<ProjectFields> & {
   return writeProject(collection + '/' + projectId + '/tasks', 'POST', fields)
 }
 
-export function updateTask(projectId: string, taskId: number, changes: Partial<ProjectFields>): Promise<BoardTask> {
-  return writeProject(collection + '/' + projectId + '/tasks/' + taskId, 'PATCH', changes)
+export function getTask(projectId: string, taskId: number): Promise<BoardTask> {
+  return fetch(collection + '/' + projectId + '/tasks/' + taskId, { cache: 'no-store' }).then(json<BoardTask>)
+}
+
+export function updateTask(projectId: string, taskId: number, changes: Partial<ProjectFields>, accountId: number): Promise<BoardTask> {
+  return writeProject(collection + '/' + projectId + '/tasks/' + taskId, 'PATCH', changes, accountId)
 }
 
 export function placeTask(projectId: string, taskId: number, targetProjectId: number, sectionId: number): Promise<BoardTask> {
@@ -77,9 +81,10 @@ export function moveTask(projectId: string, taskId: number, sectionId: number, b
   return writeProject(collection + '/' + projectId + '/tasks/' + taskId + '/placement', 'PATCH', { sectionId, beforeTaskId })
 }
 
-async function writeProject<T>(path: string, method: 'POST' | 'PATCH' | 'DELETE', data?: object): Promise<T> {
+async function writeProject<T>(path: string, method: 'POST' | 'PATCH' | 'DELETE', data?: object, accountId?: number): Promise<T> {
   const tokens = await json<{ projects: string }>(await fetch('/api/auth/csrf'))
   const headers: Record<string, string> = { 'X-CSRF-Token': tokens.projects }
+  if (accountId !== undefined) headers['X-Stasis-Account-Id'] = String(accountId)
   const options: RequestInit = { method, headers }
   if (data !== undefined) {
     headers['Content-Type'] = 'application/json'

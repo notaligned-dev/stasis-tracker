@@ -71,11 +71,11 @@ onMounted(loadProjects)
 </script>
 
 <template>
-  <form aria-label="Добавление задачи в другой проект" @submit.prevent="submit">
+  <form class="form-stack" aria-label="Добавление задачи в другой проект" @submit.prevent="submit">
     <p v-if="loadingProjects" role="status">Загрузка проектов…</p>
     <template v-else-if="projectsError">
-      <p role="alert">{{ projectsError }}</p>
-      <button type="button" @click="loadProjects">Повторить</button>
+      <p class="message" role="alert">{{ projectsError }}</p>
+      <button class="button" type="button" @click="loadProjects">Повторить</button>
     </template>
     <template v-else-if="projects.length">
       <label>
@@ -95,29 +95,12 @@ onMounted(loadProjects)
       <p v-if="loadingSections" role="status">Загрузка колонок…</p>
     </template>
     <p v-else>Нет других доступных проектов.</p>
-    <p v-if="error || sectionsError" role="alert">{{ error || sectionsError }}</p>
-    <div class="actions">
-      <button type="submit" :disabled="pending || loadingSections || sectionId === ''">Добавить задачу</button>
-      <button type="button" :disabled="pending" @click="emit('cancel')">Отмена</button>
+    <p v-if="error || sectionsError" class="message" role="alert">{{ error || sectionsError }}</p>
+    <div class="form-actions">
+      <button class="button button-primary" type="submit" :disabled="pending || loadingSections || sectionId === ''">
+        {{ pending ? 'Сохранение…' : 'Добавить задачу' }}
+      </button>
+      <button class="button" type="button" :disabled="pending" @click="emit('cancel')">Отмена</button>
     </div>
   </form>
 </template>
-
-<style scoped>
-label {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr);
-  gap: 0.25rem;
-}
-
-select {
-  padding: 0.5rem;
-  font: inherit;
-}
-
-.actions {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 0.5rem;
-}
-</style>

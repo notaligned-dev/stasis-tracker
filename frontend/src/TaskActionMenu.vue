@@ -1,0 +1,149 @@
+<script setup lang="ts">
+import { nextTick, onUnmounted, ref } from 'vue'
+
+type Action = 'move-task' | 'place-task' | 'remove-placement'
+
+const props = defineProps<{ taskId: number; taskName: string; disabled: boolean }>()
+const emit = defineEmits<{ select: [action: Action] }>()
+const actions: { value: Action; label: string }[] = [
+  { value: 'move-task', label: 'Переместить' },
+  { value: 'place-task', label: 'Добавить в другой проект' },
+  { value: 'remove-placement', label: 'Убрать с доски' },
+]
+const root = ref<HTMLElement | null>(null)
+const trigger = ref<HTMLButtonElement | null>(null)
+const menu = ref<HTMLElement | null>(null)
+const open = ref(false)
+
+function positionMenu() {
+  if (!trigger.value || !menu.value) return
+  const anchor = trigger.value.getBoundingClientRect()
+  const { offsetWidth, offsetHeight } = menu.value
+  const gutter = 8
+  const viewport = document.documentElement
+  const below = anchor.bottom + 4
+  const top = below + offsetHeight <= viewport.clientHeight - gutter ? below : anchor.top - offsetHeight - 4
+  menu.value.style.left = Math.max(gutter, Math.min(anchor.right - offsetWidth, viewport.clientWidth - offsetWidth - gutter)) + 'px'
+  menu.value.style.top = Math.max(gutter, top) + 'px'
+}
+
+function removeListeners() {
+  document.removeEventListener('pointerdown', dismissOutside)
+  window.removeEventListener('scroll', positionMenu, true)
+  window.removeEventListener('resize', positionMenu)
+}
+
+function close(restoreFocus = false) {
+  open.value = false
+  removeListeners()
+  if (restoreFocus) trigger.value?.focus()
+}
+
+function dismissOutside(event: PointerEvent) {
+  if (event.target instanceof Node && !root.value?.contains(event.target)) close()
+}
+
+function leaveMenu(event: FocusEvent) {
+  if (event.relatedTarget instanceof Node && !root.value?.contains(event.relatedTarget)) close()
+}
+
+function menuItems() {
+  return Array.from(menu.value?.querySelectorAll<HTMLButtonElement>('[role="menuitem"]') ?? [])
+}
+
+async function openMenu(last = false) {
+  if (props.disabled) return
+  open.value = true
+  await nextTick()
+  if (!open.value || !menu.value) return
+  positionMenu()
+  document.addEventListener('pointerdown', dismissOutside)
+  window.addEventListener('scroll', positionMenu, true)
+  window.addEventListener('resize', positionMenu)
+  const items = menuItems()
+  items[last ? items.length - 1 : 0]?.focus({ preventScroll: true })
+}
+
+function handleMenuKey(event: KeyboardEvent) {
+  if (event.key === 'Tab') {
+    close()
+    return
+  }
+  if (event.key === 'Escape') {
+    event.preventDefault()
+    close(true)
+    return
+  }
+  const items = menuItems()
+  const current = items.indexOf(document.activeElement as HTMLButtonElement)
+  const targets: Partial<Record<string, number>> = {
+    ArrowDown: (current + 1) % items.length,
+    ArrowUp: (current - 1 + items.length) % items.length,
+    Home: 0,
+    End: items.length - 1,
+  }
+  const index = targets[event.key]
+  if (index !== undefined) {
+    event.preventDefault()
+    items[index]?.focus()
+  }
+}
+
+function select(action: Action) {
+  close()
+  emit('select', action)
+}
+
+onUnmounted(removeListeners)
+</script>
+
+<template>
+  <div ref="root" class="task-menu" @focusout="leaveMenu">
+    <button :id="'task-actions-' + taskId" ref="trigger" class="icon-button" type="button" :disabled="disabled"
+      :aria-label="'Действия задачи «' + taskName + '»'" aria-haspopup="menu" :aria-expanded="open"
+      :aria-controls="open ? 'task-menu-' + taskId : undefined"
+      @click="open ? close(true) : openMenu()" @keydown.down.prevent="openMenu()" @keydown.up.prevent="openMenu(true)">
+      <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+        <circle cx="5" cy="12" r="1.6" />
+        <circle cx="12" cy="12" r="1.6" />
+        <circle cx="19" cy="12" r="1.6" />
+      </svg>
+    </button>
+    <div v-if="open" :id="'task-menu-' + taskId" ref="menu" class="menu-panel" role="menu"
+      :aria-labelledby="'task-actions-' + taskId" @keydown="handleMenuKey">
+      <button v-for="action in actions" :key="action.value" type="button" role="menuitem" tabindex="-1"
+        @click="select(action.value)">{{ action.label }}</button>
+    </div>
+  </div>
+</template>
+
+<style scoped>
+.menu-panel {
+  position: fixed;
+  z-index: 1;
+  display: grid;
+  width: min(15rem, calc(100vw - 1rem));
+  padding: 0.3rem;
+  border: 1px solid var(--color-border);
+  border-radius: 0.65rem;
+  background: var(--color-surface);
+  box-shadow: var(--shadow-menu);
+}
+
+.menu-panel button {
+  min-height: 2.5rem;
+  padding: 0.4rem 0.6rem;
+  border: 0;
+  border-radius: 0.35rem;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  font-size: 0.875rem;
+  text-align: start;
+  cursor: pointer;
+}
+
+.menu-panel button:is(:hover, :focus-visible) {
+  background: var(--color-hover);
+}
+</style>

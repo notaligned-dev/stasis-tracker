@@ -157,9 +157,35 @@ it('clears private data when a page is restored after the session ends', async (
   window.dispatchEvent(Object.assign(new Event('pageshow'), { persisted: true }))
   await flushPromises()
 
-  expect(wrapper.find('h2').exists()).toBe(false)
+  expect(wrapper.find('.projects').exists()).toBe(false)
+  expect(wrapper.get('h2').text()).toBe('Вход')
   expect(wrapper.find('textarea').exists()).toBe(false)
   expect(wrapper.find('input[autocomplete="username"]').exists()).toBe(true)
+})
+
+it('hides the old account view during a focus check even without a storage event', async () => {
+  window.history.replaceState({}, '', '/projects/42')
+  let resolveSession!: (response: Response) => void
+  const fetch = vi.fn()
+    .mockResolvedValueOnce(Response.json(account))
+    .mockResolvedValueOnce(Response.json(project))
+    .mockResolvedValueOnce(Response.json([owner, member]))
+    .mockImplementationOnce(() => new Promise<Response>((resolve) => { resolveSession = resolve }))
+    .mockResolvedValueOnce(Response.json(project))
+    .mockResolvedValueOnce(Response.json([owner, member]))
+  vi.stubGlobal('fetch', fetch)
+
+  const wrapper = mount(App, { attachTo: document.body })
+  await flushPromises()
+  expect(wrapper.get('textarea').isVisible()).toBe(true)
+  window.dispatchEvent(new Event('focus'))
+  await flushPromises()
+  expect(wrapper.get('.session-content').isVisible()).toBe(false)
+  expect(wrapper.find('.account-login').exists()).toBe(false)
+  resolveSession(Response.json(member))
+  await flushPromises()
+  expect(wrapper.get('.account-login').text()).toBe(member.login)
+  expect(wrapper.find('textarea').exists()).toBe(false)
 })
 
 it('shows project details and roster to a member with no edit controls', async () => {

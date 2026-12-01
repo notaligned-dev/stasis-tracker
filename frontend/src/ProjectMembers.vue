@@ -53,16 +53,22 @@ function removeMember(member: ProjectMember) {
     members.value = members.value.filter((entry) => entry.id !== id)
   })
 }
+
+function initials(login: string) {
+  return login.split(/[-_.]/).filter(Boolean).map((part) => Array.from(part)[0]).join('').slice(0, 2).toUpperCase()
+}
 </script>
 
 <template>
-  <section aria-labelledby="project-members-heading">
-    <h3 id="project-members-heading">Участники</h3>
-    <ul>
+  <section class="surface" aria-labelledby="project-members-heading">
+    <h3 id="project-members-heading" class="surface-heading">Участники</h3>
+    <ul class="member-list surface-content">
       <li v-for="member in members" :key="member.id">
-        <span>{{ member.login }} — {{ member.role === 'owner' ? 'владелец' : 'участник' }}</span>
+        <span class="member-avatar" aria-hidden="true">{{ initials(member.login) }}</span>
+        <span class="member-name"><strong>{{ member.login }}</strong><span> — {{ member.role === 'owner' ? 'владелец' : 'участник' }}</span></span>
         <button
           v-if="canManage && member.role === 'member'"
+          class="button"
           type="button"
           :aria-label="'Удалить ' + member.login"
           :disabled="pending"
@@ -71,25 +77,60 @@ function removeMember(member: ProjectMember) {
       </li>
     </ul>
 
-    <form v-if="canManage" @submit.prevent="addMember">
-      <label for="member-login">Логин пользователя</label>
-      <input id="member-login" v-model="login" name="member-login" :disabled="pending" required>
-      <button type="submit" :disabled="pending || !login.trim()">Добавить участника</button>
+    <form v-if="canManage" class="form-stack surface-content member-form" @submit.prevent="addMember">
+      <label>
+        Логин пользователя
+        <input v-model="login" name="member-login" placeholder="Например, board-reviewer" :disabled="pending" required>
+      </label>
+      <div class="form-actions">
+        <button class="button button-primary" type="submit" :disabled="pending || !login.trim()">Добавить участника</button>
+      </div>
+      <p v-if="error" class="message" role="alert">{{ error }}</p>
     </form>
-    <p v-if="error" role="alert">{{ error }}</p>
   </section>
 </template>
 
 <style scoped>
-section {
-  margin-block-start: 2rem;
+.member-list {
+  display: grid;
+  gap: 1rem;
+  margin: 0;
+  list-style: none;
 }
 
-li + li {
-  margin-block-start: 0.5rem;
+.member-list li {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 0.65rem;
 }
 
-li button {
-  margin-inline-start: 0.5rem;
+.member-avatar {
+  display: grid;
+  place-items: center;
+  width: 2.4rem;
+  height: 2.4rem;
+  border-radius: 50%;
+  background: var(--color-selected);
+  color: var(--color-accent);
+  font-size: 0.75rem;
+  font-weight: 700;
+}
+
+.member-name {
+  overflow-wrap: anywhere;
+}
+
+.member-name span {
+  color: var(--color-muted);
+  font-size: 0.875rem;
+}
+
+.member-list .button {
+  min-height: 2.15rem;
+}
+
+.member-form {
+  border-top: 1px solid var(--color-border);
 }
 </style>
