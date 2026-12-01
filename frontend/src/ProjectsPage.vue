@@ -2,45 +2,80 @@
 import { computed, onMounted, ref } from 'vue'
 import ProjectMembers from './ProjectMembers.vue'
 import {
-  getProject, getProjectMembers, listProjects, ProjectRequestError, saveProject,
-  type Project, type ProjectFields, type ProjectMember,
+  createProjectSection, getProject, getProjectMembers, listProjectSections, listProjects, ProjectRequestError, saveProject,
+  type Project, type ProjectChanges, type ProjectMember, type ProjectSection,
 } from './projectApi'
 
 const props = defineProps<{ userId: number }>()
-const emit = defineEmits<{ unauthenticated: [] }>()
+const emit = defineEmits<{ unauthenticated: []; 'session-changed': [] }>()
 const pathname = window.location.pathname
 const isDetail = pathname.startsWith('/projects/')
 const projectId = pathname.match(/^\/projects\/([1-9]\d*)\/?$/)?.[1]
 
 const projects = ref<Project[]>([])
+const sections = ref<ProjectSection[]>([])
 const project = ref<Project | null>(null)
 const members = ref<ProjectMember[]>([])
 const name = ref('')
 const description = ref('')
+const code = ref('')
+const sectionId = ref<number | null>(null)
+const sectionName = ref('')
 const loading = ref(true)
 const loadError = ref('')
 const unavailable = ref(false)
 const saving = ref(false)
 const saveError = ref('')
 const saved = ref(false)
+const creatingSection = ref(false)
+const sectionError = ref('')
+const sectionCreated = ref(false)
 const nameLimit = 255
-const changes = computed<Partial<ProjectFields>>(() => {
+const codeHint = 'До 8 латинских букв или цифр. Первый символ — буква.'
+const changes = computed<ProjectChanges>(() => {
   const original = project.value
   const nextName = name.value === original?.name ? name.value : name.value.trim()
-  const fields: Partial<ProjectFields> = {}
+  const nextCode = code.value.trim() ? code.value.trim() : null
+  const fields: ProjectChanges = {}
   if (nextName !== original?.name) fields.name = nextName
   if (description.value !== original?.description) fields.description = description.value
+  if (nextCode?.toUpperCase() !== original?.code) fields.code = nextCode
+  if (sectionId.value !== (original?.projectSectionId ?? null)) fields.projectSectionId = sectionId.value
   return fields
 })
+const validCode = computed(() => !code.value.trim() || /^[A-Za-z][A-Za-z0-9]{0,7}$/.test(code.value.trim()))
 const nameLength = computed(() => Array.from(changes.value.name ?? '').length)
 const canEdit = computed(() => !isDetail || project.value?.ownerId === props.userId)
-const canSave = computed(() => canEdit.value && !saving.value
+const canSave = computed(() => canEdit.value && !saving.value && validCode.value
   && Object.keys(changes.value).length > 0
   && (changes.value.name === undefined || (nameLength.value > 0 && nameLength.value <= nameLimit)))
+const sectionNameLength = computed(() => Array.from(sectionName.value.trim()).length)
+const canCreateSection = computed(() => !creatingSection.value
+  && sectionNameLength.value > 0 && sectionNameLength.value <= nameLimit)
+const ownSections = computed(() => sections.value.filter(({ ownerId }) => ownerId === props.userId))
+const groups = computed(() => {
+  const groups = new Map<number | undefined, Project[]>()
+  const visibleSectionIds = new Set(sections.value.map(({ id }) => id))
+  for (const item of projects.value) {
+    const id = item.projectSectionId !== undefined && visibleSectionIds.has(item.projectSectionId)
+      ? item.projectSectionId : undefined
+    const items = groups.get(id) ?? []
+    items.push(item)
+    groups.set(id, items)
+  }
+  const result = sections.value
+    .map(({ id, name, ownerId }) => ({ id, name, ownerId, projects: groups.get(id) ?? [] }))
+    .filter((group) => group.projects.length > 0 || group.ownerId === props.userId)
+  const ungrouped = groups.get(undefined)
+  if (ungrouped) result.push({ id: 0, name: 'Без раздела', ownerId: props.userId, projects: ungrouped })
+  return result
+})
 
 function fillForm(value?: Project) {
   name.value = value?.name ?? ''
   description.value = value?.description ?? ''
+  code.value = value?.code ?? ''
+  sectionId.value = value?.projectSectionId ?? null
 }
 
 function markUnavailable() {
@@ -56,13 +91,20 @@ async function load() {
   try {
     if (projectId !== undefined) {
       const details = await getProject(projectId)
-      members.value = await getProjectMembers(projectId)
+      const [roster, visibleSections] = await Promise.all([
+        getProjectMembers(projectId),
+        details.ownerId === props.userId ? listProjectSections() : Promise.resolve([]),
+      ])
+      members.value = roster
+      sections.value = visibleSections
       project.value = details
       fillForm(project.value)
     } else if (isDetail) {
       markUnavailable()
     } else {
-      projects.value = await listProjects()
+      const [visibleProjects, visibleSections] = await Promise.all([listProjects(), listProjectSections()])
+      projects.value = visibleProjects
+      sections.value = visibleSections
     }
   } catch (error) {
     if (error instanceof ProjectRequestError && error.status === 401) {
@@ -86,7 +128,7 @@ async function save() {
   saveError.value = ''
   saved.value = false
   try {
-    const result = await saveProject(changes.value, projectId)
+    const result = await saveProject(changes.value, props.userId, projectId)
     if (isDetail) {
       project.value = result
       fillForm(result)
@@ -96,17 +138,56 @@ async function save() {
     }
     saved.value = true
   } catch (error) {
-    if (error instanceof ProjectRequestError && error.status === 401) {
+    const failure = error instanceof ProjectRequestError ? error : undefined
+    if (failure?.code === 'session_changed') {
+      emit('session-changed')
+    } else if (failure?.status === 401) {
       emit('unauthenticated')
-    } else if (error instanceof ProjectRequestError && error.status === 404 && isDetail) {
+    } else if (failure?.code === 'project_section_not_found') {
+      saveError.value = 'Раздел проектов недоступен. Выберите другой или оставьте проект без раздела.'
+    } else if (failure?.code === 'project_code_taken') {
+      saveError.value = 'Этот код проекта уже занят.'
+    } else if (failure?.code === 'invalid_project_code') {
+      saveError.value = codeHint
+    } else if (failure?.code === 'invalid_project_section') {
+      saveError.value = 'Проверьте выбранный раздел проектов.'
+    } else if (failure?.status === 404 && isDetail) {
       markUnavailable()
-    } else if (error instanceof ProjectRequestError && error.status === 400) {
+    } else if (failure?.status === 400) {
       saveError.value = 'Проверьте название и описание проекта.'
     } else {
       saveError.value = 'Не удалось сохранить проект. Попробуйте ещё раз.'
     }
   } finally {
     saving.value = false
+  }
+}
+
+async function saveNewSection() {
+  if (!canCreateSection.value) return
+
+  creatingSection.value = true
+  sectionError.value = ''
+  sectionCreated.value = false
+  try {
+    sections.value.push(await createProjectSection(sectionName.value.trim(), props.userId))
+    sectionName.value = ''
+    sectionCreated.value = true
+  } catch (error) {
+    const failure = error instanceof ProjectRequestError ? error : undefined
+    if (failure?.code === 'session_changed') {
+      emit('session-changed')
+    } else if (failure?.status === 401) {
+      emit('unauthenticated')
+    } else if (failure?.code === 'project_section_name_taken') {
+      sectionError.value = 'У вас уже есть раздел с таким названием.'
+    } else if (failure?.code === 'invalid_project_section') {
+      sectionError.value = 'Проверьте название раздела.'
+    } else {
+      sectionError.value = 'Не удалось создать раздел. Попробуйте ещё раз.'
+    }
+  } finally {
+    creatingSection.value = false
   }
 }
 
@@ -133,31 +214,50 @@ onMounted(load)
       <button class="button" type="button" @click="load">Повторить</button>
     </template>
     <div v-else class="projects-grid">
-      <section v-if="!isDetail" class="surface" aria-labelledby="projects-list-title">
+      <section v-if="!isDetail" class="surface project-collection" aria-labelledby="projects-list-title">
         <h3 id="projects-list-title" class="surface-heading">Мои проекты</h3>
-        <p v-if="projects.length === 0" class="surface-content">У вас пока нет проектов.</p>
-        <ul v-else class="project-list">
-          <li v-for="item in projects" :key="item.id" class="project-item">
-            <span class="project-initial" aria-hidden="true">{{ Array.from(item.name)[0]?.toUpperCase() }}</span>
-            <div class="project-summary">
-              <a :href="'/projects/' + item.id">{{ item.name }}</a>
-              <p v-if="item.description">{{ item.description }}</p>
-            </div>
-            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true">
-              <path d="m10 7 5 5-5 5" />
-            </svg>
-          </li>
-        </ul>
+        <p v-if="groups.length === 0" class="surface-content">У вас пока нет проектов.</p>
+        <section v-for="group in groups" :key="group.id" class="project-group" :aria-labelledby="'project-group-' + group.id">
+          <h4 :id="'project-group-' + group.id">{{ group.name }}</h4>
+          <p v-if="group.projects.length === 0" class="empty-group">В разделе пока нет проектов.</p>
+          <ul v-else class="project-list">
+            <li v-for="item in group.projects" :key="item.id" class="project-item">
+              <span class="project-initial" aria-hidden="true">{{ Array.from(item.name)[0]?.toUpperCase() }}</span>
+              <div class="project-summary">
+                <a :href="'/projects/' + item.id">{{ item.name }}</a>
+                <span v-if="item.code" class="tag project-code">{{ item.code }}</span>
+                <p v-if="item.description">{{ item.description }}</p>
+              </div>
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true">
+                <path d="m10 7 5 5-5 5" />
+              </svg>
+            </li>
+          </ul>
+        </section>
       </section>
 
       <section class="surface" aria-labelledby="project-form-title">
         <h3 id="project-form-title" class="surface-heading">{{ isDetail ? 'О проекте' : 'Новый проект' }}</h3>
-        <form v-if="canEdit" class="form-stack surface-content" @submit.prevent="save" @input="saved = false">
+        <form v-if="canEdit" class="form-stack surface-content" aria-labelledby="project-form-title"
+          @submit.prevent="save" @input="saved = false">
           <label>
             Название
             <input v-model="name" name="name" placeholder="Название проекта" :disabled="saving" required>
           </label>
           <p v-if="nameLength > nameLimit" class="message" role="alert">Название должно содержать не более {{ nameLimit }} символов.</p>
+          <label>
+            Код проекта
+            <input v-model="code" name="code" :disabled="saving" placeholder="Например, SA"
+              autocomplete="off" spellcheck="false" aria-describedby="project-code-hint" :aria-invalid="!validCode">
+          </label>
+          <p id="project-code-hint" class="field-hint" :role="validCode ? undefined : 'alert'">{{ codeHint }}</p>
+          <label>
+            Раздел проекта
+            <select v-model="sectionId" name="projectSectionId" :disabled="saving || ownSections.length === 0">
+              <option :value="null">Без раздела</option>
+              <option v-for="section in ownSections" :key="section.id" :value="section.id">{{ section.name }}</option>
+            </select>
+          </label>
           <label>
             Описание
             <textarea v-model="description" name="description" placeholder="Коротко опишите проект" :disabled="saving" rows="5" />
@@ -170,7 +270,31 @@ onMounted(load)
           <p v-if="saveError" class="message" role="alert">{{ saveError }}</p>
           <p v-else-if="saved" class="message" role="status">{{ isDetail ? 'Изменения сохранены.' : 'Проект создан.' }}</p>
         </form>
-        <p v-else-if="project" class="description surface-content">{{ project.description || 'Описание не задано.' }}</p>
+        <div v-else-if="project" class="surface-content">
+          <p v-if="project.code" class="field-hint">Код проекта {{ project.code }}</p>
+          <p class="description">{{ project.description || 'Описание не задано.' }}</p>
+        </div>
+      </section>
+
+      <section v-if="!isDetail" class="surface" aria-labelledby="project-section-form-title">
+        <h3 id="project-section-form-title" class="surface-heading">Новый раздел</h3>
+        <form class="form-stack surface-content" aria-labelledby="project-section-form-title"
+          @submit.prevent="saveNewSection" @input="sectionCreated = false">
+          <label>
+            Название раздела
+            <input v-model="sectionName" name="sectionName" :disabled="creatingSection" required>
+          </label>
+          <p v-if="sectionNameLength > nameLimit" class="message" role="alert">
+            Название должно содержать не более {{ nameLimit }} символов.
+          </p>
+          <div class="form-actions">
+            <button type="submit" class="button button-primary" :disabled="!canCreateSection">
+              {{ creatingSection ? 'Сохранение…' : 'Создать раздел' }}
+            </button>
+          </div>
+          <p v-if="sectionError" class="message" role="alert">{{ sectionError }}</p>
+          <p v-else-if="sectionCreated" class="message" role="status">Раздел создан.</p>
+        </form>
       </section>
 
       <ProjectMembers
@@ -206,6 +330,33 @@ onMounted(load)
   grid-template-columns: minmax(0, 1.28fr) minmax(0, 1fr);
   gap: 1.4rem;
   align-items: start;
+}
+
+.project-collection {
+  grid-row: span 2;
+}
+
+.project-group + .project-group {
+  border-top: 1px solid var(--color-border);
+}
+
+.project-group h4, .empty-group {
+  margin: 0;
+  padding: 0.8rem 1.6rem 0;
+  overflow-wrap: anywhere;
+}
+
+.empty-group {
+  padding-bottom: 0.8rem;
+}
+
+.field-hint, .empty-group {
+  color: var(--color-muted);
+  font-size: 0.875rem;
+}
+
+.project-code {
+  margin-inline-start: 0.5rem;
 }
 
 .project-list {
@@ -279,6 +430,10 @@ onMounted(load)
 @media (max-width: 46rem) {
   .projects-grid {
     grid-template-columns: minmax(0, 1fr);
+  }
+
+  .project-collection {
+    grid-row: auto;
   }
 }
 </style>

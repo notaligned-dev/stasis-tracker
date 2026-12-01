@@ -90,7 +90,7 @@ final class BoardCommand extends ApiCommand
         if ('tasks:unplace' === $this->action) {
             return 'Размещение задачи убрано (ID '.$data['id'].')';
         }
-        $title = static fn (array $item): string => sprintf('%s (ID %d)', $item['name'], $item['id']);
+        $title = static fn (array $item): string => sprintf('%s (%s)', $item['name'], $item['key'] ?? 'ID '.$item['id']);
         if ('projects:board' === $this->action) {
             $lines = ['Доска проекта (ID '.$data['projectId'].')'];
             foreach ($data['sections'] as $section) {
@@ -183,10 +183,15 @@ final class BoardCommand extends ApiCommand
     {
         $identity = $this->section($data);
         if (!is_string($data->description ?? null) || !is_int($data->sectionId ?? null) || $data->sectionId <= 0
-            || !is_int($data->position ?? null) || $data->position < 0) {
+            || !is_int($data->position ?? null) || $data->position < 0 || (isset($data->key) && !is_string($data->key))) {
             throw new RuntimeException('API вернул JSON в неожиданном формате.');
         }
 
-        return $identity + ['description' => $data->description, 'sectionId' => $data->sectionId, 'position' => $data->position];
+        $task = $identity + ['description' => $data->description, 'sectionId' => $data->sectionId, 'position' => $data->position];
+        if (isset($data->key)) {
+            $task['key'] = $data->key;
+        }
+
+        return $task;
     }
 }

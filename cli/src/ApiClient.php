@@ -48,7 +48,15 @@ final class ApiClient
 
         $status = curl_getinfo($request, CURLINFO_RESPONSE_CODE);
         if ($expectedStatus !== $status) {
-            throw new RuntimeException(sprintf('API вернул HTTP %d.', $status));
+            $message = match (json_decode($body)->error ?? null) {
+                'project_code_taken' => 'Этот код проекта уже занят.',
+                'invalid_project_code' => 'Код должен начинаться с латинской буквы и содержать до 8 латинских букв или цифр.',
+                'project_section_name_taken' => 'У вас уже есть раздел с таким названием.',
+                'invalid_project_section' => 'Проверьте название или ID раздела проектов.',
+                'project_section_not_found' => 'Раздел проектов недоступен для этого действия.',
+                default => sprintf('API вернул HTTP %d.', $status),
+            };
+            throw new RuntimeException($message);
         }
 
         try {

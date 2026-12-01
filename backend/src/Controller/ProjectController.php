@@ -4,6 +4,7 @@ namespace App\Controller;
 
 use App\Entity\Project;
 use App\Entity\User;
+use App\Project\ProjectOrganizationException;
 use App\Project\Projects;
 use App\Project\ProjectWriteGuard;
 use Symfony\Component\HttpFoundation\JsonResponse;
@@ -50,12 +51,16 @@ final class ProjectController
             return $denied;
         }
 
-        $fields = $this->fields($request);
-        if (!isset($fields['name'])) {
-            return $this->respond(['error' => 'invalid_project'], Response::HTTP_BAD_REQUEST);
-        }
+        try {
+            $fields = $this->fields($request);
+            if (!isset($fields['name'])) {
+                return $this->respond(['error' => 'invalid_project'], Response::HTTP_BAD_REQUEST);
+            }
 
-        $project = $this->projects->create($user, $fields['name'], $fields['description'] ?? '');
+            $project = $this->projects->create($user, $fields);
+        } catch (ProjectOrganizationException $error) {
+            return $this->organizationError($error);
+        }
 
         return $this->respond($this->projectData($project), Response::HTTP_CREATED);
     }
@@ -67,17 +72,21 @@ final class ProjectController
             return $denied;
         }
 
-        $fields = $this->fields($request);
-        if (null === $fields) {
-            return $this->respond(['error' => 'invalid_project'], Response::HTTP_BAD_REQUEST);
-        }
-
         $projectId = $this->positiveId($id);
         if (null === $projectId) {
             return $this->projectResponse(null);
         }
 
-        return $this->projectResponse($this->projects->update($user, $projectId, $fields['name'] ?? null, $fields['description'] ?? null));
+        try {
+            $fields = $this->fields($request);
+            if (null === $fields) {
+                return $this->respond(['error' => 'invalid_project'], Response::HTTP_BAD_REQUEST);
+            }
+
+            return $this->projectResponse($this->projects->update($user, $projectId, $fields));
+        } catch (ProjectOrganizationException $error) {
+            return $this->organizationError($error);
+        }
     }
 
     #[Route('/{id}/members', requirements: ['id' => '\d+'], methods: ['GET'])]
@@ -163,7 +172,7 @@ final class ProjectController
         return null === $projectId ? null : $this->projects->findOwnedBy($user, $projectId);
     }
 
-    /** @return array{name?: string, description?: string}|null */
+    /** @return array{name?: string, description?: string, code?: ?string, projectSectionId?: ?int}|null */
     private function fields(Request $request): ?array
     {
         $payload = json_decode($request->getContent());
@@ -173,7 +182,13 @@ final class ProjectController
 
         $fields = get_object_vars($payload);
         foreach ($fields as $field => $value) {
-            if (!in_array($field, ['name', 'description'], true) || !is_string($value) || str_contains($value, "\0")) {
+            if ('code' === $field) {
+                $fields[$field] = $this->projectCode($value);
+            } elseif ('projectSectionId' === $field) {
+                if (null !== $value && (!is_int($value) || null === $this->positiveId($value))) {
+                    throw new ProjectOrganizationException('invalid_project_section');
+                }
+            } elseif (!in_array($field, ['name', 'description'], true) || !is_string($value) || str_contains($value, "\0")) {
                 return null;
             }
         }
@@ -189,7 +204,32 @@ final class ProjectController
         return [] === $fields ? null : $fields;
     }
 
-    private function positiveId(string $id): ?int
+    private function projectCode(mixed $value): ?string
+    {
+        if (null === $value) {
+            return null;
+        }
+        if (!is_string($value) || str_contains($value, "\0")
+            || 1 !== preg_match('/\A[A-Za-z][A-Za-z0-9]{0,7}\z/', trim($value))) {
+            throw new ProjectOrganizationException('invalid_project_code');
+        }
+
+        return strtoupper(trim($value));
+    }
+
+    private function organizationError(ProjectOrganizationException $error): JsonResponse
+    {
+        $reason = $error->getMessage();
+        $status = match ($reason) {
+            'project_code_taken' => Response::HTTP_CONFLICT,
+            'project_section_not_found' => Response::HTTP_NOT_FOUND,
+            default => Response::HTTP_BAD_REQUEST,
+        };
+
+        return $this->respond(['error' => $reason], $status);
+    }
+
+    private function positiveId(int|string $id): ?int
     {
         $id = filter_var($id, FILTER_VALIDATE_INT, ['options' => ['min_range' => 1, 'max_range' => 2147483647]]);
 
@@ -220,7 +260,10 @@ final class ProjectController
             'name' => $project->getName(),
             'description' => $project->getDescription(),
             'ownerId' => $project->getOwnerId(),
-        ];
+        ] + array_filter([
+            'code' => $project->getCode(),
+            'projectSectionId' => $project->getProjectSectionId(),
+        ], static fn (mixed $value): bool => null !== $value);
     }
 
     private function respond(array $data, int $status = Response::HTTP_OK): JsonResponse

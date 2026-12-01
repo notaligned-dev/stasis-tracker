@@ -23,7 +23,7 @@ const neighbors = computed(() => props.sections.find(({ id }) => id === sectionI
       <select v-model="beforeTaskId" name="beforeTaskId" :disabled="pending">
         <option :value="null">В конец колонки</option>
         <option v-for="neighbor in neighbors" :key="neighbor.id" :value="neighbor.id">
-          Перед «{{ neighbor.name }}» (ID {{ neighbor.id }})
+          Перед «{{ neighbor.name }}» ({{ neighbor.key ?? 'ID ' + neighbor.id }})
         </option>
       </select>
     </label>

@@ -1,7 +1,9 @@
 export type ProjectFields = { name: string; description: string }
-export type Project = ProjectFields & { id: number; ownerId: number }
+export type ProjectChanges = Partial<ProjectFields & { code: string | null; projectSectionId: number | null }>
+export type Project = ProjectFields & { id: number; ownerId: number; code?: string; projectSectionId?: number }
+export type ProjectSection = { id: number; name: string; ownerId: number }
 export type ProjectMember = { id: number; login: string; role: 'owner' | 'member' }
-export type BoardTask = ProjectFields & { id: number; sectionId: number; position: number }
+export type BoardTask = ProjectFields & { id: number; sectionId: number; position: number; key?: string }
 export type BoardSection = { id: number; name: string; tasks: BoardTask[] }
 export type ProjectBoard = { projectId: number; sections: BoardSection[] }
 
@@ -20,6 +22,15 @@ async function json<T>(response: Response): Promise<T> {
 }
 
 const collection = '/api/projects'
+const projectSections = '/api/project-sections'
+
+export function listProjectSections(): Promise<ProjectSection[]> {
+  return fetch(projectSections).then(json<ProjectSection[]>)
+}
+
+export function createProjectSection(name: string, accountId: number): Promise<ProjectSection> {
+  return writeProject(projectSections, 'POST', { name }, accountId)
+}
 
 export function listProjects(): Promise<Project[]> {
   return fetch(collection).then(json<Project[]>)
@@ -33,9 +44,9 @@ export function getProjectMembers(id: string): Promise<ProjectMember[]> {
   return fetch(collection + '/' + id + '/members').then(json<ProjectMember[]>)
 }
 
-export function saveProject(changes: Partial<ProjectFields>, id?: string): Promise<Project> {
+export function saveProject(changes: ProjectChanges, accountId: number, id?: string): Promise<Project> {
   return writeProject(id === undefined ? collection : collection + '/' + id,
-    id === undefined ? 'POST' : 'PATCH', changes)
+    id === undefined ? 'POST' : 'PATCH', changes, accountId)
 }
 
 export function addProjectMember(id: string, login: string): Promise<ProjectMember> {

@@ -16,7 +16,7 @@ final class ProjectCommand extends ApiCommand
         'list' => 'Показать доступные проекты',
         'create' => 'Создать проект',
         'show' => 'Открыть проект по ID',
-        'update' => 'Изменить название или описание проекта',
+        'update' => 'Изменить свойства проекта',
     ];
 
     private const COLLECTION = '/projects';
@@ -37,6 +37,8 @@ final class ProjectCommand extends ApiCommand
         }
         if ('create' === $action || 'update' === $action) {
             $this->addOption('description', null, InputOption::VALUE_REQUIRED, 'Описание проекта');
+            $this->addOption('code', null, InputOption::VALUE_REQUIRED, 'Короткий код проекта. Пустое значение очищает код.');
+            $this->addOption('project-section', null, InputOption::VALUE_REQUIRED, 'ID раздела проектов. Значение none убирает проект из раздела.');
         }
     }
 
@@ -68,7 +70,13 @@ final class ProjectCommand extends ApiCommand
 
     protected function format(array $data): string
     {
-        $title = static fn (array $project): string => sprintf('%s (ID %d)', $project['name'], $project['id']);
+        $title = static fn (array $project): string => sprintf(
+            '%s (ID %d%s)%s',
+            $project['name'],
+            $project['id'],
+            isset($project['code']) ? ', '.$project['code'] : '',
+            isset($project['projectSectionId']) ? ' · Раздел (ID '.$project['projectSectionId'].')' : '',
+        );
         if ('list' === $this->action) {
             return [] === $data ? 'Нет доступных проектов.' : implode(PHP_EOL, array_map($title, $data));
         }
@@ -82,9 +90,18 @@ final class ProjectCommand extends ApiCommand
             'name' => 'create' === $this->action ? $input->getArgument('name') : $input->getOption('name'),
             'description' => $input->getOption('description'),
         ], static fn (?string $field): bool => null !== $field);
+        $code = $input->getOption('code');
+        if (null !== $code) {
+            $fields['code'] = '' === $code ? null : $code;
+        }
+        $section = $input->getOption('project-section');
+        if (null !== $section) {
+            $fields['projectSectionId'] = 'none' === $section ? null
+                : $this->positiveId($section, 'Укажите числовой ID раздела проектов или none.');
+        }
 
         if ([] === $fields) {
-            throw new InvalidArgumentException('Передайте --name или --description.');
+            throw new InvalidArgumentException('Передайте --name, --description, --code или --project-section.');
         }
 
         return $fields;
@@ -94,10 +111,13 @@ final class ProjectCommand extends ApiCommand
     {
         if (!is_int($data->id ?? null) || $data->id <= 0
             || !is_string($data->name ?? null) || !is_string($data->description ?? null)
-            || !is_int($data->ownerId ?? null) || $data->ownerId <= 0) {
+            || !is_int($data->ownerId ?? null) || $data->ownerId <= 0
+            || (isset($data->code) && !is_string($data->code))
+            || (isset($data->projectSectionId) && (!is_int($data->projectSectionId) || $data->projectSectionId <= 0))) {
             throw new RuntimeException('API вернул JSON в неожиданном формате.');
         }
 
-        return ['id' => $data->id, 'name' => $data->name, 'description' => $data->description, 'ownerId' => $data->ownerId];
+        return ['id' => $data->id, 'name' => $data->name, 'description' => $data->description, 'ownerId' => $data->ownerId]
+            + array_intersect_key(get_object_vars($data), ['code' => null, 'projectSectionId' => null]);
     }
 }

@@ -47,7 +47,7 @@ const preview = computed(() => {
         @pointerdown.stop="pointerGesture = 'menu'" @click.stop @select="emit('action', $event)" />
     </div>
     <p v-if="preview" class="task-preview">{{ preview }}</p>
-    <small class="task-id">ID {{ task.id }}</small>
+    <small class="task-id">{{ task.key ?? 'ID ' + task.id }}</small>
   </article>
 </template>
 

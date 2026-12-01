@@ -8,9 +8,12 @@ use Doctrine\ORM\Mapping as ORM;
 
 #[ORM\Entity]
 #[ORM\Index(name: 'idx_project_owner', columns: ['owner_id'])]
+#[ORM\Index(name: 'idx_project_section', columns: ['project_section_id'])]
+#[ORM\UniqueConstraint(name: 'uniq_project_code', columns: ['code'])]
 class Project
 {
     public const NAME_MAX_LENGTH = 255;
+    public const CODE_MAX_LENGTH = 8;
 
     #[ORM\Id]
     #[ORM\GeneratedValue]
@@ -24,6 +27,13 @@ class Project
     #[ORM\InverseJoinColumn(name: 'user_id', nullable: false, onDelete: 'CASCADE')]
     #[ORM\OrderBy(['id' => 'ASC'])]
     private Collection $members;
+
+    #[ORM\Column(length: self::CODE_MAX_LENGTH, nullable: true)]
+    private ?string $code = null;
+
+    #[ORM\ManyToOne]
+    #[ORM\JoinColumn(onDelete: 'SET NULL')]
+    private ?ProjectSection $projectSection = null;
 
     public function __construct(
         #[ORM\ManyToOne]
@@ -72,5 +82,30 @@ class Project
     public function getDescription(): string
     {
         return $this->description;
+    }
+
+    public function setCode(?string $code): void
+    {
+        $this->code = $code;
+    }
+
+    public function getCode(): ?string
+    {
+        return $this->code;
+    }
+
+    public function setProjectSection(?ProjectSection $section): void
+    {
+        $this->projectSection = $section;
+    }
+
+    public function getProjectSectionId(): ?int
+    {
+        return $this->projectSection?->getId();
+    }
+
+    public function taskKey(int $taskId): ?string
+    {
+        return null === $this->code ? null : $this->code.'-'.$taskId;
     }
 }

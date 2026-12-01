@@ -1,7 +1,7 @@
 import { spawnSync } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
 import { expect, test, type Locator, type Page } from '@playwright/test'
-import type { BoardTask, Project, ProjectBoard, ProjectMember } from '../src/projectApi'
+import type { BoardTask, Project, ProjectBoard, ProjectMember, ProjectSection } from '../src/projectApi'
 
 const stasis = fileURLToPath(new URL('../../cli/stasis', import.meta.url))
 const repository = fileURLToPath(new URL('../..', import.meta.url))
@@ -59,6 +59,107 @@ async function selectCardAction(card: Locator, name: string) {
   await card.getByRole('button', { name: /Действия задачи/ }).click()
   await card.getByRole('menuitem', { name, exact: true }).click()
 }
+
+test('разделы проектов и ключи общей задачи совпадают в браузере и CLI', async ({ browser, page }) => {
+  const studio = 'Студия сквозной проверки'
+  const archive = 'Закрытый раздел сквозной проверки'
+  const sourceName = 'Общая доска с кодом'
+  const targetName = 'Закрытая доска с кодом'
+  const taskName = 'Одна задача на двух досках'
+  const target = cli<Project>('projects:create', targetName, '--code=UX')
+  const targetColumn = cli<ProjectBoard>('projects:board', target.id).sections[1]
+  await page.setViewportSize({ width: 390, height: 844 })
+  await signIn(page, 'board-owner')
+
+  const sectionForm = page.getByRole('form', { name: 'Новый раздел' })
+  const createSection = async (name: string) => {
+    await sectionForm.getByLabel('Название раздела').fill(name)
+    await sectionForm.getByRole('button', { name: 'Создать раздел' }).click()
+  }
+  await createSection(studio)
+  await expect(page.getByRole('region', { name: studio })).toBeVisible()
+  await createSection(studio.toLowerCase())
+  await expect(sectionForm.getByRole('alert')).toHaveText('У вас уже есть раздел с таким названием.')
+  await createSection(archive)
+  await expect(page.getByRole('region', { name: archive })).toBeVisible()
+  const ownSections = cli<ProjectSection[]>('project-sections:list')
+  const studioId = ownSections.find(({ name }) => name === studio)!.id
+  const archiveId = ownSections.find(({ name }) => name === archive)!.id
+  cli<Project>('projects:update', target.id, '--project-section=' + archiveId)
+  await page.reload()
+  await expect(page.getByRole('region', { name: archive }).getByRole('link', { name: targetName })).toBeVisible()
+
+  const newProject = page.getByRole('form', { name: 'Новый проект' })
+  await newProject.getByLabel('Название', { exact: true }).fill(sourceName)
+  await newProject.getByLabel('Код проекта').fill('ux')
+  await newProject.getByLabel('Раздел проекта').selectOption({ label: studio })
+  await newProject.getByRole('button', { name: 'Создать проект' }).click()
+  await expect(newProject.getByRole('alert')).toHaveText('Этот код проекта уже занят.')
+  await newProject.getByLabel('Код проекта').fill('sa')
+  await newProject.getByRole('button', { name: 'Создать проект' }).click()
+  const sourceLink = () => page.getByRole('link', { name: sourceName })
+  await expect(page.getByRole('region', { name: studio }).getByRole('link', { name: sourceName })).toBeVisible()
+  const source = cli<Project[]>('projects:list').find(({ name }) => name === sourceName)!
+  expect(source).toMatchObject({ code: 'SA', projectSectionId: studioId })
+  const sourceColumn = cli<ProjectBoard>('projects:board', source.id).sections[0]
+  const task = cli<BoardTask>('tasks:create', source.id, sourceColumn.id, taskName, '--description=Общее описание')
+  const targetTask = cli<BoardTask>('tasks:place', source.id, task.id, target.id, targetColumn.id)
+  expect(task).toMatchObject({ id: task.id, key: 'SA-' + task.id, sectionId: sourceColumn.id, position: 0 })
+  expect(targetTask).toMatchObject({ id: task.id, key: 'UX-' + task.id, sectionId: targetColumn.id, position: 0 })
+
+  const boardLink = page.getByRole('link', { name: 'Открыть доску' })
+  const checkCardAndPanel = async (key: string) => {
+    const card = page.getByRole('article').filter({ hasText: taskName })
+    await expect(card.getByText(key, { exact: true })).toBeVisible()
+    await card.getByRole('button', { name: taskName, exact: true }).click()
+    await expect(page.getByRole('complementary').getByText(key, { exact: true })).toBeVisible()
+  }
+  await sourceLink().click()
+  await boardLink.click()
+  await checkCardAndPanel('SA-' + task.id)
+  await page.goto('/projects/' + target.id + '/board')
+  await checkCardAndPanel('UX-' + task.id)
+
+  const memberContext = await browser.newContext()
+  const member = cli<ProjectMember>('projects:members:add', source.id, 'board-member')
+  try {
+    const memberPage = await memberContext.newPage()
+    await signIn(memberPage, 'board-member')
+    await expect(memberPage.getByRole('region', { name: studio }).getByRole('link', { name: sourceName })).toBeVisible()
+    await expect(memberPage.getByText(archive, { exact: true })).toHaveCount(0)
+    await expect(memberPage.getByText(targetName, { exact: true })).toHaveCount(0)
+    const memberCli = cliClient(process.env.STASIS_E2E_MEMBER_TOKEN)
+    expect(memberCli<ProjectSection[]>('project-sections:list')).toEqual([ownSections.find(({ id }) => id === studioId)])
+    expect(memberCli<BoardTask>('tasks:show', source.id, task.id)).toEqual(task)
+    await memberPage.goto('/projects/' + target.id + '/board')
+    await expect(memberPage.getByRole('alert')).toHaveText('Проект недоступен.')
+  } finally {
+    await memberContext.close()
+    cli('projects:members:remove', source.id, member.id)
+  }
+
+  await page.goto('/projects/' + source.id)
+  const edit = page.getByRole('form', { name: 'О проекте' })
+  const save = edit.getByRole('button', { name: 'Сохранить изменения' })
+  await edit.getByLabel('Код проекта').fill('ST')
+  await edit.getByLabel('Раздел проекта').selectOption({ label: archive })
+  await save.click()
+  await expect(edit.getByRole('status')).toHaveText('Изменения сохранены.')
+  await page.getByRole('link', { name: 'К списку проектов' }).click()
+  await expect(page.getByRole('region', { name: archive }).getByRole('link', { name: sourceName })).toBeVisible()
+  await sourceLink().click()
+  await edit.getByLabel('Раздел проекта').selectOption({ label: 'Без раздела' })
+  await save.click()
+  await expect(edit.getByRole('status')).toHaveText('Изменения сохранены.')
+  await page.getByRole('link', { name: 'К списку проектов' }).click()
+  await expect(page.getByRole('region', { name: 'Без раздела' }).getByRole('link', { name: sourceName })).toBeVisible()
+  await sourceLink().click()
+  await boardLink.click()
+  await checkCardAndPanel('ST-' + task.id)
+  expect(cli<Project>('projects:show', source.id)).not.toHaveProperty('projectSectionId')
+  expect(cli<BoardTask>('tasks:show', source.id, task.id)).toEqual({ ...task, key: 'ST-' + task.id })
+  expect(cli<BoardTask>('tasks:show', target.id, task.id)).toEqual(targetTask)
+})
 
 test('владелец создаёт длинную задачу на узком экране, открывает, правит и сверяет позицию с CLI', async ({ page }) => {
   const projectName = 'Сквозной путь задачи'

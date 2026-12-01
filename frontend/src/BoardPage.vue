@@ -149,7 +149,7 @@ async function beginTaskEdit() {
     if (taskAction.value !== action) return
     if (!activeTask.value) return
     const fields = { name: task.name, description: task.description }
-    Object.assign(activeTask.value.task, fields)
+    Object.assign(activeTask.value.task, fields, { key: task.key })
     editorDraft.value = drafts.read(task.id)
     editorInitial.value = fields
   } catch (error) {
@@ -276,7 +276,8 @@ function editTask(task: BoardTask, fields: Partial<ProjectFields>) {
   const savedDraft = editorDraft.value
   void save(async () => {
     const accountId = await verifyEditorAccount()
-    Object.assign(task, await updateTask(props.projectId, task.id, fields, accountId))
+    const updated = await updateTask(props.projectId, task.id, fields, accountId)
+    Object.assign(task, updated, { key: updated.key })
     drafts.clearSaved(task.id, savedDraft)
   }, 'Задача сохранена.', 'task')
 }
@@ -467,7 +468,7 @@ onMounted(load)
     </section>
     <TaskPanel v-if="activeTask && taskAction && board && !loadError" id="task-panel"
       :key="taskAction.kind + '-' + taskAction.taskId" :title="panelTitle" :task-name="activeTask.task.name"
-      :task-id="activeTask.task.id" :section="activeTask.section.name" :pending="pending"
+      :task-reference="activeTask.task.key ?? 'ID ' + activeTask.task.id" :section="activeTask.section.name" :pending="pending"
       :editing="taskAction.kind === 'view-task' && !!editorInitial" @dismiss="closeTask">
       <template v-if="taskAction.kind === 'view-task'">
         <BoardEditor v-if="editorInitial"

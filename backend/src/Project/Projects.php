@@ -4,7 +4,9 @@ namespace App\Project;
 
 use App\Board\Boards;
 use App\Entity\Project;
+use App\Entity\ProjectSection;
 use App\Entity\User;
+use Doctrine\DBAL\Exception\UniqueConstraintViolationException;
 use Doctrine\ORM\EntityManagerInterface;
 use Doctrine\ORM\QueryBuilder;
 
@@ -39,6 +41,33 @@ final class Projects
         return $this->manager->getRepository(Project::class)->findOneBy(['id' => $id, 'owner' => $user]);
     }
 
+    /** @return list<ProjectSection> */
+    public function listSectionsFor(User $user): array
+    {
+        $visibleProjects = $this->visibleTo($user)->select('IDENTITY(project.projectSection)');
+        $query = $this->manager->createQueryBuilder()
+            ->select('section')
+            ->from(ProjectSection::class, 'section')
+            ->where('section.owner = :user OR section.id IN ('.$visibleProjects->getDQL().')')
+            ->setParameter('user', $user)
+            ->orderBy('section.id', 'ASC');
+
+        return $query->getQuery()->getResult();
+    }
+
+    public function createSection(User $owner, string $name): ProjectSection
+    {
+        $section = new ProjectSection($owner, $name);
+        $this->manager->persist($section);
+        try {
+            $this->manager->flush();
+        } catch (UniqueConstraintViolationException $error) {
+            throw new ProjectOrganizationException('project_section_name_taken', previous: $error);
+        }
+
+        return $section;
+    }
+
     public function findAccountByLogin(string $login): ?User
     {
         return $this->manager->getRepository(User::class)->findOneBy(['login' => $login]);
@@ -58,27 +87,54 @@ final class Projects
         $this->manager->getConnection()->delete('project_member', ['project_id' => $project->getId(), 'user_id' => $userId]);
     }
 
-    public function create(User $owner, string $name, string $description): Project
+    public function create(User $owner, array $fields): Project
     {
-        return $this->manager->wrapInTransaction(function () use ($owner, $name, $description): Project {
-            $project = new Project($owner, $name, $description);
+        return $this->manager->wrapInTransaction(function () use ($owner, $fields): Project {
+            $project = new Project($owner, $fields['name'], $fields['description'] ?? '');
+            $this->organize($project, $fields);
             $this->manager->persist($project);
-            $this->manager->flush();
+            $this->flushProject();
             $this->boards->initialize($project->getId());
 
             return $project;
         });
     }
 
-    public function update(User $user, int $id, ?string $name, ?string $description): ?Project
+    public function update(User $user, int $id, array $fields): ?Project
     {
         $project = $this->findOwnedBy($user, $id);
         if (null !== $project) {
-            $project->updateDetails($name, $description);
-            $this->manager->flush();
+            $this->organize($project, $fields);
+            $project->updateDetails($fields['name'] ?? null, $fields['description'] ?? null);
+            $this->flushProject();
         }
 
         return $project;
+    }
+
+    private function organize(Project $project, array $fields): void
+    {
+        if (array_key_exists('projectSectionId', $fields)) {
+            $sectionId = $fields['projectSectionId'];
+            $section = null === $sectionId ? null : $this->manager->getRepository(ProjectSection::class)
+                ->findOneBy(['id' => $sectionId, 'owner' => $project->getOwner()]);
+            if (null !== $sectionId && null === $section) {
+                throw new ProjectOrganizationException('project_section_not_found');
+            }
+            $project->setProjectSection($section);
+        }
+        if (array_key_exists('code', $fields)) {
+            $project->setCode($fields['code']);
+        }
+    }
+
+    private function flushProject(): void
+    {
+        try {
+            $this->manager->flush();
+        } catch (UniqueConstraintViolationException $error) {
+            throw new ProjectOrganizationException('project_code_taken', previous: $error);
+        }
     }
 
     private function visibleTo(User $user): QueryBuilder

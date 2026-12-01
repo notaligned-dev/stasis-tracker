@@ -3,6 +3,7 @@
 namespace App\Controller;
 
 use App\Board\Boards;
+use App\Entity\Project;
 use App\Entity\User;
 use App\Project\Projects;
 use App\Project\ProjectWriteGuard;
@@ -27,39 +28,46 @@ final class BoardController
     #[Route('/board', methods: ['GET'])]
     public function read(#[CurrentUser] ?User $user, string $id): JsonResponse
     {
-        $projectId = $this->resolveProject($user, $id);
+        $project = $this->resolveProject($user, $id);
+        if ($project instanceof JsonResponse) {
+            return $project;
+        }
+        $board = $this->boards->read($project->getId());
+        foreach ($board['sections'] as $index => $section) {
+            $board['sections'][$index]['tasks'] = array_map(fn (array $task): array => $this->taskData($project, $task), $section['tasks']);
+        }
 
-        return $projectId instanceof JsonResponse ? $projectId : $this->respond($this->boards->read($projectId));
+        return $this->respond($board);
     }
 
     #[Route('/sections', methods: ['POST'])]
     public function createSection(#[CurrentUser] ?User $user, string $id, Request $request): JsonResponse
     {
-        $projectId = $this->resolveProject($user, $id, $request, ownerOnly: true);
-        if ($projectId instanceof JsonResponse) {
-            return $projectId;
+        $project = $this->resolveProject($user, $id, $request, ownerOnly: true);
+        if ($project instanceof JsonResponse) {
+            return $project;
         }
         $name = $this->fields($request, ['name'])['name'] ?? null;
         if (null === $name) {
             return $this->error('invalid_section', Response::HTTP_BAD_REQUEST);
         }
 
-        return $this->respond($this->boards->createSection($projectId, $name), Response::HTTP_CREATED);
+        return $this->respond($this->boards->createSection($project->getId(), $name), Response::HTTP_CREATED);
     }
 
     #[Route('/sections/{sectionId}', methods: ['PATCH'])]
     public function renameSection(#[CurrentUser] ?User $user, string $id, string $sectionId, Request $request): JsonResponse
     {
-        $projectId = $this->resolveProject($user, $id, $request, ownerOnly: true);
-        if ($projectId instanceof JsonResponse) {
-            return $projectId;
+        $project = $this->resolveProject($user, $id, $request, ownerOnly: true);
+        if ($project instanceof JsonResponse) {
+            return $project;
         }
         $name = $this->fields($request, ['name'])['name'] ?? null;
         if (null === $name) {
             return $this->error('invalid_section', Response::HTTP_BAD_REQUEST);
         }
         $sectionId = $this->positiveId($sectionId);
-        $section = null === $sectionId ? null : $this->boards->renameSection($projectId, $sectionId, $name);
+        $section = null === $sectionId ? null : $this->boards->renameSection($project->getId(), $sectionId, $name);
 
         return $this->found($section, 'section_not_found');
     }
@@ -67,99 +75,100 @@ final class BoardController
     #[Route('/tasks', methods: ['POST'])]
     public function createTask(#[CurrentUser] ?User $user, string $id, Request $request): JsonResponse
     {
-        $projectId = $this->resolveProject($user, $id, $request);
-        if ($projectId instanceof JsonResponse) {
-            return $projectId;
+        $project = $this->resolveProject($user, $id, $request);
+        if ($project instanceof JsonResponse) {
+            return $project;
         }
         $fields = $this->fields($request, ['name', 'description', 'sectionId']);
         if (!isset($fields['name'], $fields['sectionId'])) {
             return $this->error('invalid_task', Response::HTTP_BAD_REQUEST);
         }
-        $task = $this->boards->createTask($projectId, $fields['sectionId'], $fields['name'], $fields['description'] ?? '');
+        $task = $this->boards->createTask($project->getId(), $fields['sectionId'], $fields['name'], $fields['description'] ?? '');
 
-        return $this->found($task, 'section_not_found', Response::HTTP_CREATED);
+        return $this->found($this->taskData($project, $task), 'section_not_found', Response::HTTP_CREATED);
     }
 
     #[Route('/tasks/{taskId}', methods: ['GET'])]
     public function readTask(#[CurrentUser] ?User $user, string $id, string $taskId): JsonResponse
     {
-        $projectId = $this->resolveProject($user, $id);
-        if ($projectId instanceof JsonResponse) {
-            return $projectId;
+        $project = $this->resolveProject($user, $id);
+        if ($project instanceof JsonResponse) {
+            return $project;
         }
         $taskId = $this->positiveId($taskId);
+        $task = null === $taskId ? null : $this->boards->findTask($project->getId(), $taskId);
 
-        return $this->found(null === $taskId ? null : $this->boards->findTask($projectId, $taskId), 'task_not_found');
+        return $this->found($this->taskData($project, $task), 'task_not_found');
     }
 
     #[Route('/tasks/{taskId}', methods: ['PATCH'])]
     public function updateTask(#[CurrentUser] ?User $user, string $id, string $taskId, Request $request): JsonResponse
     {
-        $projectId = $this->resolveProject($user, $id, $request);
-        if ($projectId instanceof JsonResponse) {
-            return $projectId;
+        $project = $this->resolveProject($user, $id, $request);
+        if ($project instanceof JsonResponse) {
+            return $project;
         }
         $fields = $this->fields($request, ['name', 'description']);
         if (null === $fields) {
             return $this->error('invalid_task', Response::HTTP_BAD_REQUEST);
         }
         $taskId = $this->positiveId($taskId);
-        $task = null === $taskId ? null : $this->boards->updateTask($projectId, $taskId, $fields['name'] ?? null, $fields['description'] ?? null);
+        $task = null === $taskId ? null : $this->boards->updateTask($project->getId(), $taskId, $fields['name'] ?? null, $fields['description'] ?? null);
 
-        return $this->found($task, 'task_not_found');
+        return $this->found($this->taskData($project, $task), 'task_not_found');
     }
 
     #[Route('/tasks/{taskId}/placements', methods: ['POST'])]
     public function placeTask(#[CurrentUser] ?User $user, string $id, string $taskId, Request $request): JsonResponse
     {
-        $projectId = $this->resolveProject($user, $id, $request);
-        if ($projectId instanceof JsonResponse) {
-            return $projectId;
+        $project = $this->resolveProject($user, $id, $request);
+        if ($project instanceof JsonResponse) {
+            return $project;
         }
         $fields = $this->fields($request, ['targetProjectId', 'sectionId']);
-        if (!isset($fields['targetProjectId'], $fields['sectionId']) || $fields['targetProjectId'] === $projectId) {
+        if (!isset($fields['targetProjectId'], $fields['sectionId']) || $fields['targetProjectId'] === $project->getId()) {
             return $this->error('invalid_placement', Response::HTTP_BAD_REQUEST);
         }
-        $targetProjectId = $this->resolveProject($user, (string) $fields['targetProjectId']);
-        if ($targetProjectId instanceof JsonResponse) {
-            return $targetProjectId;
+        $target = $this->resolveProject($user, (string) $fields['targetProjectId']);
+        if ($target instanceof JsonResponse) {
+            return $target;
         }
         $taskId = $this->positiveId($taskId);
-        $result = null === $taskId ? 'task_not_found' : $this->boards->placeTask($projectId, $taskId, $targetProjectId, $fields['sectionId']);
+        $result = null === $taskId ? 'task_not_found' : $this->boards->placeTask($project->getId(), $taskId, $target->getId(), $fields['sectionId']);
 
         return match ($result) {
             'task_not_found', 'section_not_found' => $this->error($result, Response::HTTP_NOT_FOUND),
             'placement_exists' => $this->error($result, Response::HTTP_CONFLICT),
-            default => $this->respond($result, Response::HTTP_CREATED),
+            default => $this->respond($this->taskData($target, $result), Response::HTTP_CREATED),
         };
     }
 
     #[Route('/tasks/{taskId}/placement', methods: ['PATCH'])]
     public function moveTask(#[CurrentUser] ?User $user, string $id, string $taskId, Request $request): JsonResponse
     {
-        $projectId = $this->resolveProject($user, $id, $request);
-        if ($projectId instanceof JsonResponse) {
-            return $projectId;
+        $project = $this->resolveProject($user, $id, $request);
+        if ($project instanceof JsonResponse) {
+            return $project;
         }
         $fields = $this->fields($request, ['sectionId', 'beforeTaskId']);
         if (!isset($fields['sectionId'])) {
             return $this->error('invalid_move', Response::HTTP_BAD_REQUEST);
         }
         $taskId = $this->positiveId($taskId);
-        $result = null === $taskId ? 'task_not_found' : $this->boards->moveTask($projectId, $taskId, $fields['sectionId'], $fields['beforeTaskId'] ?? null);
+        $result = null === $taskId ? 'task_not_found' : $this->boards->moveTask($project->getId(), $taskId, $fields['sectionId'], $fields['beforeTaskId'] ?? null);
 
-        return is_array($result) ? $this->respond($result) : $this->error($result, Response::HTTP_NOT_FOUND);
+        return is_array($result) ? $this->respond($this->taskData($project, $result)) : $this->error($result, Response::HTTP_NOT_FOUND);
     }
 
     #[Route('/tasks/{taskId}/placement', methods: ['DELETE'])]
     public function removePlacement(#[CurrentUser] ?User $user, string $id, string $taskId, Request $request): JsonResponse
     {
-        $projectId = $this->resolveProject($user, $id, $request);
-        if ($projectId instanceof JsonResponse) {
-            return $projectId;
+        $project = $this->resolveProject($user, $id, $request);
+        if ($project instanceof JsonResponse) {
+            return $project;
         }
         $taskId = $this->positiveId($taskId);
-        $result = null === $taskId ? 'task_not_found' : $this->boards->removePlacement($projectId, $taskId, $this->projects->visibleIds($user));
+        $result = null === $taskId ? 'task_not_found' : $this->boards->removePlacement($project->getId(), $taskId, $this->projects->visibleIds($user));
 
         return match ($result) {
             'task_not_found' => $this->error($result, Response::HTTP_NOT_FOUND),
@@ -168,7 +177,7 @@ final class BoardController
         };
     }
 
-    private function resolveProject(?User $user, string $id, ?Request $write = null, bool $ownerOnly = false): int|JsonResponse
+    private function resolveProject(?User $user, string $id, ?Request $write = null, bool $ownerOnly = false): Project|JsonResponse
     {
         if (null === $user) {
             return $this->error('unauthenticated', Response::HTTP_UNAUTHORIZED);
@@ -182,7 +191,16 @@ final class BoardController
         }
         $project = $ownerOnly ? $this->projects->findOwnedBy($user, $id) : $this->projects->findVisibleTo($user, $id);
 
-        return null === $project ? $this->error('project_not_found', Response::HTTP_NOT_FOUND) : $id;
+        return $project ?? $this->error('project_not_found', Response::HTTP_NOT_FOUND);
+    }
+
+    private function taskData(Project $project, ?array $task): ?array
+    {
+        if (null !== $task && null !== $key = $project->taskKey($task['id'])) {
+            $task['key'] = $key;
+        }
+
+        return $task;
     }
 
     /** @return array{name?: string, description?: string, sectionId?: int, targetProjectId?: int, beforeTaskId?: ?int}|null */

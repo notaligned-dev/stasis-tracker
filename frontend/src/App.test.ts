@@ -44,6 +44,7 @@ it('shows an empty project list and adds a project through the session', async (
   const fetch = vi.fn()
     .mockResolvedValueOnce(Response.json(account))
     .mockResolvedValueOnce(Response.json([]))
+    .mockResolvedValueOnce(Response.json([]))
     .mockResolvedValueOnce(Response.json({ projects: 'project-token' }))
     .mockResolvedValueOnce(Response.json(project, { status: 201 }))
   vi.stubGlobal('fetch', fetch)
@@ -58,11 +59,11 @@ it('shows an empty project list and adds a project through the session', async (
 
   expect(wrapper.get('a[href="/projects/42"]').text()).toBe(project.name)
   expect(wrapper.text()).not.toContain('У вас пока нет проектов.')
-  expect(fetch.mock.calls[3]).toEqual([
+  expect(fetch.mock.calls[4]).toEqual([
     '/api/projects',
     {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': 'project-token' },
+      headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': 'project-token', 'X-Stasis-Account-Id': String(account.id) },
       body: JSON.stringify({ name: project.name, description: project.description }),
     },
   ])
@@ -76,6 +77,7 @@ it.each([project.name, '\u00a0Локальный проект\u00a0'])('saves on
     .mockResolvedValueOnce(Response.json(account))
     .mockResolvedValueOnce(Response.json(original))
     .mockResolvedValueOnce(Response.json([owner]))
+    .mockResolvedValueOnce(Response.json([]))
     .mockResolvedValueOnce(Response.json({ projects: 'project-token' }))
     .mockResolvedValueOnce(Response.json(updated))
   vi.stubGlobal('fetch', fetch)
@@ -93,11 +95,11 @@ it.each([project.name, '\u00a0Локальный проект\u00a0'])('saves on
 
   expect(wrapper.text()).toContain('Изменения сохранены.')
   expect(fetch.mock.calls[1]).toEqual(['/api/projects/42'])
-  expect(fetch.mock.calls[4]).toEqual([
+  expect(fetch.mock.calls[5]).toEqual([
     '/api/projects/42',
     {
       method: 'PATCH',
-      headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': 'project-token' },
+      headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': 'project-token', 'X-Stasis-Account-Id': String(account.id) },
       body: JSON.stringify({ description: updated.description }),
     },
   ])
@@ -113,6 +115,7 @@ it('sends a new name when the user renames a project', async () => {
     .mockResolvedValueOnce(Response.json(account))
     .mockResolvedValueOnce(Response.json(original))
     .mockResolvedValueOnce(Response.json([owner]))
+    .mockResolvedValueOnce(Response.json([]))
     .mockResolvedValueOnce(Response.json({ projects: 'project-token' }))
     .mockResolvedValueOnce(Response.json(renamed))
   vi.stubGlobal('fetch', fetch)
@@ -123,8 +126,8 @@ it('sends a new name when the user renames a project', async () => {
   await wrapper.get('form').trigger('submit')
   await flushPromises()
 
-  expect(fetch.mock.calls[4][1].method).toBe('PATCH')
-  expect(JSON.parse(fetch.mock.calls[4][1].body)).toEqual({ name: renamed.name })
+  expect(fetch.mock.calls[5][1].method).toBe('PATCH')
+  expect(JSON.parse(fetch.mock.calls[5][1].body)).toEqual({ name: renamed.name })
   expect(wrapper.get('h2').text()).toBe(renamed.name)
 })
 
@@ -148,6 +151,7 @@ it('clears private data when a page is restored after the session ends', async (
     .mockResolvedValueOnce(Response.json(account))
     .mockResolvedValueOnce(Response.json(project))
     .mockResolvedValueOnce(Response.json([owner]))
+    .mockResolvedValueOnce(Response.json([]))
     .mockResolvedValueOnce(Response.json({ error: 'unauthenticated' }, { status: 401 }))
   vi.stubGlobal('fetch', fetch)
 
@@ -170,6 +174,7 @@ it('hides the old account view during a focus check even without a storage event
     .mockResolvedValueOnce(Response.json(account))
     .mockResolvedValueOnce(Response.json(project))
     .mockResolvedValueOnce(Response.json([owner, member]))
+    .mockResolvedValueOnce(Response.json([]))
     .mockImplementationOnce(() => new Promise<Response>((resolve) => { resolveSession = resolve }))
     .mockResolvedValueOnce(Response.json(project))
     .mockResolvedValueOnce(Response.json([owner, member]))
@@ -212,6 +217,7 @@ it('lets the owner add and remove a member with session CSRF', async () => {
     .mockResolvedValueOnce(Response.json(account))
     .mockResolvedValueOnce(Response.json(project))
     .mockResolvedValueOnce(Response.json([owner]))
+    .mockResolvedValueOnce(Response.json([]))
     .mockResolvedValueOnce(Response.json({ projects: 'project-token' }))
     .mockResolvedValueOnce(Response.json(member))
     .mockResolvedValueOnce(Response.json({ projects: 'project-token' }))
@@ -227,7 +233,7 @@ it('lets the owner add and remove a member with session CSRF', async () => {
   await flushPromises()
 
   expect(roster.text()).toContain('teammate — участник')
-  expect(fetch.mock.calls[4]).toEqual([
+  expect(fetch.mock.calls[5]).toEqual([
     '/api/projects/42/members',
     {
       method: 'POST',
@@ -240,7 +246,7 @@ it('lets the owner add and remove a member with session CSRF', async () => {
 
   expect(roster.text()).not.toContain('teammate')
   expect(roster.text()).toContain('operator — владелец')
-  expect(fetch.mock.calls[6]).toEqual([
+  expect(fetch.mock.calls[7]).toEqual([
     '/api/projects/42/members/13',
     { method: 'DELETE', headers: { 'X-CSRF-Token': 'project-token' } },
   ])
@@ -267,6 +273,7 @@ it('keeps the roster and input visible after an unknown login', async () => {
     .mockResolvedValueOnce(Response.json(account))
     .mockResolvedValueOnce(Response.json(project))
     .mockResolvedValueOnce(Response.json([owner]))
+    .mockResolvedValueOnce(Response.json([]))
     .mockResolvedValueOnce(Response.json({ projects: 'project-token' }))
     .mockResolvedValueOnce(Response.json({ error: 'user_not_found' }, { status: 404 }))
   vi.stubGlobal('fetch', fetch)

@@ -199,7 +199,8 @@ onUnmounted(() => {
           @unauthenticated="sessionExpired"
           @session-changed="sessionChanged"
         />
-        <ProjectsPage v-else :key="user.id" :user-id="user.id" @unauthenticated="sessionExpired" />
+        <ProjectsPage v-else :key="user.id" :user-id="user.id"
+          @unauthenticated="sessionExpired" @session-changed="sessionChanged" />
       </div>
 
       <section v-else class="surface login-panel" aria-labelledby="login-title">

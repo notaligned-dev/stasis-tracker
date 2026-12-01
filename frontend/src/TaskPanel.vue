@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { onMounted, ref, useId } from 'vue'
 
-defineProps<{ title: string; taskName: string; taskId: number; section: string; pending: boolean; editing: boolean }>()
+defineProps<{ title: string; taskName: string; taskReference: string; section: string; pending: boolean; editing: boolean }>()
 const emit = defineEmits<{ dismiss: [] }>()
 const panel = ref<HTMLElement | null>(null)
 const heading = ref<HTMLHeadingElement | null>(null)
@@ -17,7 +17,7 @@ onMounted(() => {
   <aside ref="panel" class="task-panel" :aria-labelledby="titleId" @keydown.esc.stop="emit('dismiss')">
     <header class="panel-header">
       <div>
-        <p class="panel-meta"><span>ID {{ taskId }}</span><span class="tag">{{ section }}</span></p>
+        <p class="panel-meta"><span>{{ taskReference }}</span><span class="tag">{{ section }}</span></p>
         <h3 :id="titleId" ref="heading" tabindex="-1" :title="title">{{ title }}</h3>
         <p v-if="title !== taskName" class="panel-task">{{ taskName }}</p>
       </div>

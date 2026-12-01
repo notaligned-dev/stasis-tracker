@@ -7,6 +7,7 @@ use Stasis\Cli\ApiClient;
 use Stasis\Cli\BoardCommand;
 use Stasis\Cli\ProjectCommand;
 use Stasis\Cli\ProjectMemberCommand;
+use Stasis\Cli\ProjectSectionCommand;
 use Stasis\Cli\WhoAmICommand;
 use Symfony\Component\Console\Application;
 
@@ -22,6 +23,9 @@ $api = new ApiClient();
 $application->addCommand(new WhoAmICommand($api));
 foreach (array_keys(ProjectCommand::ACTIONS) as $action) {
     $application->addCommand(new ProjectCommand($action, $api));
+}
+foreach (array_keys(ProjectSectionCommand::ACTIONS) as $action) {
+    $application->addCommand(new ProjectSectionCommand($action, $api));
 }
 foreach (array_keys(ProjectMemberCommand::ACTIONS) as $action) {
     $application->addCommand(new ProjectMemberCommand($action, $api));
