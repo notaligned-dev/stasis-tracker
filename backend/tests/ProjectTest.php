@@ -208,6 +208,64 @@ final class ProjectTest extends WebTestCase
         self::assertArrayNotHasKey('key', $this->request('GET', $sourceTask, 200, headers: $owner));
     }
 
+    public function testGlobalTaskLookupUsesOnlyAccessiblePlacementsAndCurrentKeys(): void
+    {
+        [, , $ownerToken] = $this->createAccount();
+        [$memberId, $memberLogin, $memberToken] = $this->createAccount();
+        [, , $outsiderToken] = $this->createAccount();
+        $owner = ['HTTP_AUTHORIZATION' => 'Bearer '.$ownerToken];
+        $member = ['HTTP_AUTHORIZATION' => 'Bearer '.$memberToken];
+        $outsider = ['HTTP_AUTHORIZATION' => 'Bearer '.$outsiderToken];
+        $lookup = '/api/tasks/';
+        $this->request('GET', $lookup.'13', 401);
+
+        $source = $this->createProjectForBoard($owner);
+        $target = $this->createProjectForBoard($owner);
+        $sourceProject = $this->request('PATCH', $source, 200, ['name' => 'Системный анализ', 'code' => 'SA'], $owner);
+        $targetProject = $this->request('PATCH', $target, 200, ['name' => 'UX-исследования', 'code' => 'UX'], $owner);
+        $sourceColumn = $this->request('GET', $source.'/board', 200, headers: $owner)['sections'][0];
+        $targetColumn = $this->request('GET', $target.'/board', 200, headers: $owner)['sections'][1];
+        $task = $this->createBoardTask($source, $sourceColumn['id'], 'Общая задача', $owner);
+        $this->request('PATCH', $source.'/tasks/'.$task, 200, ['description' => 'Одно описание'], $owner);
+        $this->request('POST', $source.'/tasks/'.$task.'/placements', 201, [
+            'targetProjectId' => $targetProject['id'], 'sectionId' => $targetColumn['id'],
+        ], $owner);
+        $this->request('POST', $source.'/members', 200, ['login' => $memberLogin], $owner);
+        $sourcePlacement = ['projectId' => $sourceProject['id'], 'projectName' => $sourceProject['name'],
+            'sectionId' => $sourceColumn['id'], 'sectionName' => $sourceColumn['name'], 'position' => 0, 'key' => 'SA-'.$task];
+        $targetPlacement = ['projectId' => $targetProject['id'], 'projectName' => $targetProject['name'],
+            'sectionId' => $targetColumn['id'], 'sectionName' => $targetColumn['name'], 'position' => 0, 'key' => 'UX-'.$task];
+        $identity = ['id' => $task, 'name' => 'Общая задача', 'description' => 'Одно описание'];
+        $both = $identity + ['placements' => [$sourcePlacement, $targetPlacement]];
+        $onlySource = $identity + ['placements' => [$sourcePlacement]];
+        foreach ([$task, 'SA-'.$task, 'ux-'.$task] as $reference) {
+            self::assertSame($both, $this->request('GET', $lookup.$reference, 200, headers: $owner));
+        }
+        self::assertSame($onlySource, $this->request('GET', $lookup.$task, 200, headers: $member));
+        $this->signIn($memberLogin);
+        self::assertSame($onlySource, $this->request('GET', $lookup.'SA-'.$task, 200));
+        $missing = ['error' => 'task_not_found'];
+        foreach (['UX-'.$task, 'MISSING-'.$task, 'SA-2147483648', '0', 'invalid'] as $reference) {
+            self::assertSame($missing, $this->request('GET', $lookup.$reference, 404, headers: $member));
+        }
+        foreach ([$task, 'SA-'.$task, 'UX-'.$task, '2147483647'] as $reference) {
+            self::assertSame($missing, $this->request('GET', $lookup.$reference, 404, headers: $outsider));
+        }
+
+        $this->request('PATCH', $source, 200, ['code' => 'ST'], $owner);
+        $sourcePlacement['key'] = 'ST-'.$task;
+        $renamed = $identity + ['placements' => [$sourcePlacement, $targetPlacement]];
+        self::assertSame($renamed, $this->request('GET', $lookup.$task, 200, headers: $owner));
+        self::assertSame($renamed, $this->request('GET', $lookup.'ST-'.$task, 200, headers: $owner));
+        self::assertSame($missing, $this->request('GET', $lookup.'SA-'.$task, 404, headers: $owner));
+        $this->request('PATCH', $source, 200, ['code' => null], $owner);
+        unset($sourcePlacement['key']);
+        self::assertSame($identity + ['placements' => [$sourcePlacement]], $this->request('GET', $lookup.$task, 200));
+        self::assertSame($missing, $this->request('GET', $lookup.'ST-'.$task, 404));
+        $this->request('DELETE', $source.'/members/'.$memberId, 200, headers: $owner);
+        self::assertSame($missing, $this->request('GET', $lookup.$task, 404));
+    }
+
     public function testProjectAccessMatrixAndRevocationForExistingSessionAndToken(): void
     {
         [$ownerId, $ownerLogin, $ownerToken] = $this->createAccount();

@@ -17,7 +17,7 @@ final class BoardCommand extends ApiCommand
         'projects:sections:create' => 'Создать колонку',
         'projects:sections:rename' => 'Переименовать колонку',
         'tasks:create' => 'Добавить задачу в колонку проекта',
-        'tasks:show' => 'Посмотреть задачу на доске проекта',
+        'tasks:show' => 'Посмотреть задачу по ID, ключу или на конкретной доске',
         'tasks:update' => 'Изменить название или описание задачи',
         'tasks:place' => 'Разместить существующую задачу в другом проекте',
         'tasks:move' => 'Переместить карточку на доске проекта',
@@ -28,12 +28,18 @@ final class BoardCommand extends ApiCommand
     {
         parent::__construct($action, $api);
         $this->setDescription(self::ACTIONS[$action]);
+        if ('tasks:show' === $action) {
+            $this->addArgument('reference', InputArgument::REQUIRED, 'Числовой ID задачи, ключ размещения или ID проекта при двух аргументах');
+            $this->addArgument('task-id', InputArgument::OPTIONAL, 'Числовой ID задачи на выбранной доске');
+            $this->setHelp("Чтение по ID или ключу\n  php cli/stasis tasks:show SA-13 --json\n\nЧтение с выбранной доски\n  php cli/stasis tasks:show 4 13 --json");
+            return;
+        }
         $this->addArgument('project-id', InputArgument::REQUIRED, 'Числовой ID проекта');
 
         if (in_array($action, ['projects:sections:rename', 'tasks:create'], true)) {
             $this->addArgument('section-id', InputArgument::REQUIRED, 'Числовой ID колонки');
         }
-        if (in_array($action, ['tasks:show', 'tasks:update', 'tasks:place', 'tasks:move', 'tasks:unplace'], true)) {
+        if (in_array($action, ['tasks:update', 'tasks:place', 'tasks:move', 'tasks:unplace'], true)) {
             $this->addArgument('task-id', InputArgument::REQUIRED, 'Числовой ID задачи');
         }
         if ('tasks:place' === $action) {
@@ -57,6 +63,9 @@ final class BoardCommand extends ApiCommand
 
     protected function fetch(InputInterface $input): array
     {
+        if ('tasks:show' === $this->action) {
+            return $this->showTask($input);
+        }
         $path = '/projects/'.$this->argumentId($input, 'project-id', 'проекта');
         $sections = $path.'/sections';
         $tasks = $path.'/tasks';
@@ -72,7 +81,6 @@ final class BoardCommand extends ApiCommand
             'tasks:create' => $this->task($this->api->request(
                 'POST', $tasks, 201, ['sectionId' => $this->argumentId($input, 'section-id', 'колонки')] + $this->taskFields($input),
             )),
-            'tasks:show' => $this->task($this->api->request('GET', $tasks.'/'.$this->argumentId($input, 'task-id', 'задачи'))),
             'tasks:update' => $this->task($this->api->request(
                 'PATCH', $tasks.'/'.$this->argumentId($input, 'task-id', 'задачи'), 200, $this->taskFields($input),
             )),
@@ -106,8 +114,15 @@ final class BoardCommand extends ApiCommand
         $lines = [$title($data)];
         if (isset($data['sectionId'])) {
             $lines[] = 'Колонка (ID '.$data['sectionId'].')';
-            if ('' !== $data['description']) {
-                $lines[] = $data['description'];
+        }
+        if ('' !== ($data['description'] ?? '')) {
+            $lines[] = $data['description'];
+        }
+        if (isset($data['placements'])) {
+            $lines[] = 'Размещения';
+            foreach ($data['placements'] as $placement) {
+                $lines[] = sprintf('  %s (ID %d) / %s (ID %d, позиция %d)%s', $placement['projectName'], $placement['projectId'],
+                    $placement['sectionName'], $placement['sectionId'], $placement['position'], isset($placement['key']) ? ' · '.$placement['key'] : '');
             }
         }
 
@@ -117,6 +132,33 @@ final class BoardCommand extends ApiCommand
     private function argumentId(InputInterface $input, string $argument, string $entity): int
     {
         return $this->positiveId($input->getArgument($argument), 'Укажите корректный числовой ID '.$entity.'.');
+    }
+
+    private function showTask(InputInterface $input): array
+    {
+        $reference = $input->getArgument('reference');
+        if (null !== $input->getArgument('task-id')) {
+            $projectId = $this->argumentId($input, 'reference', 'проекта');
+            $taskId = $this->argumentId($input, 'task-id', 'задачи');
+
+            return $this->task($this->api->request('GET', '/projects/'.$projectId.'/tasks/'.$taskId));
+        }
+        $data = $this->api->request('GET', '/tasks/'.rawurlencode($reference));
+        $identity = $this->section($data);
+        if (!is_string($data->description ?? null) || !is_array($data->placements ?? null) || [] === $data->placements) {
+            throw new RuntimeException('API вернул JSON в неожиданном формате.');
+        }
+        $placements = [];
+        foreach ($data->placements as $placement) {
+            if (!is_int($placement->projectId ?? null) || $placement->projectId <= 0 || !is_string($placement->projectName ?? null)
+                || !is_string($placement->sectionName ?? null)) {
+                throw new RuntimeException('API вернул JSON в неожиданном формате.');
+            }
+            $placements[] = ['projectId' => $placement->projectId, 'projectName' => $placement->projectName]
+                + $this->placementFields($placement, $placement->sectionName);
+        }
+
+        return $identity + ['description' => $data->description, 'placements' => $placements];
     }
 
     private function removePlacement(string $tasksPath, int $taskId): array
@@ -182,16 +224,28 @@ final class BoardCommand extends ApiCommand
     private function task(mixed $data): array
     {
         $identity = $this->section($data);
-        if (!is_string($data->description ?? null) || !is_int($data->sectionId ?? null) || $data->sectionId <= 0
-            || !is_int($data->position ?? null) || $data->position < 0 || (isset($data->key) && !is_string($data->key))) {
+        if (!is_string($data->description ?? null)) {
             throw new RuntimeException('API вернул JSON в неожиданном формате.');
         }
 
-        $task = $identity + ['description' => $data->description, 'sectionId' => $data->sectionId, 'position' => $data->position];
+        return $identity + ['description' => $data->description] + $this->placementFields($data);
+    }
+
+    private function placementFields(object $data, ?string $sectionName = null): array
+    {
+        if (!is_int($data->sectionId ?? null) || $data->sectionId <= 0
+            || !is_int($data->position ?? null) || $data->position < 0 || (isset($data->key) && !is_string($data->key))) {
+            throw new RuntimeException('API вернул JSON в неожиданном формате.');
+        }
+        $placement = ['sectionId' => $data->sectionId];
+        if (null !== $sectionName) {
+            $placement['sectionName'] = $sectionName;
+        }
+        $placement['position'] = $data->position;
         if (isset($data->key)) {
-            $task['key'] = $data->key;
+            $placement['key'] = $data->key;
         }
 
-        return $task;
+        return $placement;
     }
 }

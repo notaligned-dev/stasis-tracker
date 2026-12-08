@@ -44,6 +44,21 @@ final class Boards
         return ['projectId' => $projectId, 'sections' => array_values($sections)];
     }
 
+    public function findTaskPlacements(int $taskId, array $projectIds): array
+    {
+        return $this->connection->fetchAllAssociative(
+            'SELECT task.name, task.description, placement.project_id, section.id AS section_id,
+                    section.name AS section_name, placement.position
+             FROM task_placement AS placement
+             JOIN task ON task.id = placement.task_id
+             JOIN board_section AS section ON section.project_id = placement.project_id AND section.id = placement.section_id
+             WHERE placement.task_id = ? AND placement.project_id IN (?)
+             ORDER BY placement.project_id',
+            [$taskId, $projectIds],
+            [ParameterType::INTEGER, ArrayParameterType::INTEGER],
+        );
+    }
+
     public function createSection(int $projectId, string $name): array
     {
         return $this->connection->transactional(function () use ($projectId, $name): array {

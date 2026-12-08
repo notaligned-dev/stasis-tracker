@@ -26,7 +26,7 @@ const cli = cliClient(process.env.STASIS_E2E_TOKEN)
 
 function standCompose(...args: string[]) {
   const composeArgs = JSON.parse(process.env.STASIS_E2E_COMPOSE_ARGS ?? '[]') as string[]
-  if (composeArgs[0] !== '-p' || !/^stasis-(board|placement|order|mvp)-e2e-[0-9a-f]{8}$/.test(composeArgs[1] ?? '')) {
+  if (composeArgs[0] !== '-p' || !/^stasis-(board|placement|order|lookup|mvp)-e2e-[0-9a-f]{8}$/.test(composeArgs[1] ?? '')) {
     throw new Error('Run the restart test through the isolated test stand.')
   }
 
@@ -59,6 +59,94 @@ async function selectCardAction(card: Locator, name: string) {
   await card.getByRole('button', { name: /Действия задачи/ }).click()
   await card.getByRole('menuitem', { name, exact: true }).click()
 }
+
+test('постоянная ссылка открывает отдельную задачу из обеих досок', async ({ browser, page, context }) => {
+  const source = cli<Project>('projects:create', 'Доска постоянной ссылки', '--code=GL')
+  const target = cli<Project>('projects:create', 'Вторая доска постоянной ссылки', '--code=GR')
+  const sourceColumn = cli<ProjectBoard>('projects:board', source.id).sections[0]
+  const targetColumn = cli<ProjectBoard>('projects:board', target.id).sections[1]
+  const name = 'Задача по постоянной ссылке'
+  const description = 'Общее описание задачи на двух досках.'
+  const task = cli<BoardTask>('tasks:create', source.id, sourceColumn.id, name, `--description=${description}`)
+  cli('tasks:place', source.id, task.id, target.id, targetColumn.id)
+
+  await context.grantPermissions(['clipboard-read', 'clipboard-write'])
+  await signIn(page, 'board-owner', `/projects/${source.id}/board`)
+  const pathname = `/tasks/${task.id}`
+  const permalink = new URL(pathname, page.url()).href
+  const command = `php cli/stasis tasks:show ${task.id} --json`
+  const agentText = `ID задачи: ${task.id}\n${command}`
+  const clipboard = async (tab: Page) => (await tab.evaluate(() => navigator.clipboard.readText())).replaceAll('\r\n', '\n')
+  const copy = async (tab: Page, scope: Locator, label: string, value: string) => {
+    await scope.getByRole('button', { name: label, exact: true }).click({ timeout: 4000 })
+    await expect.poll(() => clipboard(tab)).toBe(value)
+  }
+
+  for (const [project, column] of [[source, sourceColumn], [target, targetColumn]] as const) {
+    await page.goto(`/projects/${project.id}/board`)
+    await page.getByRole('button', { name, exact: true }).click()
+    const panel = page.getByRole('complementary', { name })
+    await expect(panel.getByText(column.name, { exact: true })).toBeVisible()
+    await expect(panel.getByText(`${project.code}-${task.id}`, { exact: true })).toBeVisible()
+    await expect(panel.getByRole('button', { name: 'Редактировать' })).toBeVisible()
+    await copy(page, panel, 'Скопировать ссылку', permalink)
+    await copy(page, panel, 'Скопировать для ИИ', agentText)
+    const [php, ...argumentsFromClipboard] = (await clipboard(page)).split('\n')[1].split(' ')
+    const result = spawnSync(php, argumentsFromClipboard, {
+      cwd: repository,
+      env: { ...process.env, STASIS_API_URL: apiUrl, STASIS_TOKEN: process.env.STASIS_E2E_TOKEN },
+      encoding: 'utf8',
+      timeout: 15_000,
+    })
+    expect(result.status, result.stderr).toBe(0)
+    expect(JSON.parse(result.stdout)).toMatchObject({ id: task.id, name, description, placements: [
+      { projectId: source.id }, { projectId: target.id },
+    ] })
+  }
+
+  const standalone = await context.newPage()
+  await standalone.bringToFront()
+  await standalone.goto(permalink)
+  const assertStandalone = async (tab: Page) => {
+    const main = tab.getByRole('main')
+    await expect(main.getByRole('heading', { name })).toBeVisible()
+    await expect(main.getByText(`ID ${task.id}`, { exact: true })).toBeVisible()
+    await expect(main.getByText(description, { exact: true })).toBeVisible()
+    await expect(main.getByText(source.name, { exact: true })).toHaveCount(0)
+    await expect(main.getByText(target.name, { exact: true })).toHaveCount(0)
+    await expect(main.getByRole('button', { name: 'Редактировать' })).toHaveCount(0)
+    await expect(tab.getByRole('complementary')).toHaveCount(0)
+    await expect(tab).toHaveURL(permalink)
+  }
+  await assertStandalone(standalone)
+  await standalone.setViewportSize({ width: 390, height: 844 })
+  await standalone.reload()
+  await assertStandalone(standalone)
+  await copy(standalone, standalone.getByRole('main'), 'Скопировать ссылку', permalink)
+  await copy(standalone, standalone.getByRole('main'), 'Скопировать для ИИ', agentText)
+  cli('projects:update', source.id, '--code=GL2')
+  await standalone.reload()
+  await assertStandalone(standalone)
+
+  const memberContext = await browser.newContext()
+  const outsiderContext = await browser.newContext()
+  try {
+    cli('projects:members:add', source.id, 'board-member')
+    const member = await memberContext.newPage()
+    await signIn(member, 'board-member', pathname)
+    await assertStandalone(member)
+    const outsider = await outsiderContext.newPage()
+    await signIn(outsider, 'board-outsider', pathname)
+    await expect(outsider.getByRole('alert')).toHaveText('Задача недоступна.')
+    await expect(outsider.getByRole('heading', { name })).toHaveCount(0)
+    await expect(outsider).toHaveURL(permalink)
+  } finally {
+    await memberContext.close()
+    await outsiderContext.close()
+    const member = cli<ProjectMember[]>('projects:members:list', source.id).find(({ login }) => login === 'board-member')
+    if (member) cli('projects:members:remove', source.id, member.id)
+  }
+})
 
 test('разделы проектов и ключи общей задачи совпадают в браузере и CLI', async ({ browser, page }) => {
   const studio = 'Студия сквозной проверки'

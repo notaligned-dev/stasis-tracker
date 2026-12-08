@@ -4,18 +4,20 @@ param(
     [ValidateSet('board-owner', 'board-member', 'board-outsider')]
     [string]$Login = 'board-owner',
     [string]$BrowserChannel,
-    [ValidateSet('Board', 'Placement', 'Order')]
+    [ValidateSet('Board', 'Placement', 'Order', 'Lookup')]
     [string]$Stand = 'Board'
 )
 
 $ErrorActionPreference = 'Stop'
 $isTest = $Action -eq 'Test'
 $standPrefix = switch ($Stand) {
+    'Lookup' { 'stasis-lookup' }
     'Order' { 'stasis-order' }
     'Placement' { 'stasis-placement' }
     'Board' { 'stasis-board' }
 }
 $reviewPort = switch ($Stand) {
+    'Lookup' { '8091' }
     'Order' { '8090' }
     'Placement' { '8089' }
     'Board' { '8088' }
@@ -53,6 +55,37 @@ function Set-StandVariable($name, $value) {
     [Environment]::SetEnvironmentVariable($name, $value, 'Process')
 }
 
+function Initialize-LookupReview($address) {
+    $api = "http://$address/api"
+    $token = (Invoke-StandCompose exec -T backend php bin/console stasis:token:issue board-owner --no-interaction).Trim()
+    $headers = @{ Authorization = "Bearer $token" }
+
+    function New-DemoResource($path, $fields) {
+        Invoke-RestMethod -Uri "$api/$path" -Headers $headers -Method Post `
+            -ContentType 'application/json; charset=utf-8' -Body (ConvertTo-Json -InputObject $fields -Compress)
+    }
+
+    $source = (New-DemoResource 'projects' @{ name = 'Системный анализ'; code = 'SA' }).id
+    $target = (New-DemoResource 'projects' @{ name = 'UX-исследования'; code = 'UX' }).id
+    $uncoded = (New-DemoResource 'projects' @{ name = 'Проект без кода' }).id
+    $sourceColumn = (Invoke-RestMethod -Uri "$api/projects/$source/board" -Headers $headers).sections[0].id
+    $targetColumn = (Invoke-RestMethod -Uri "$api/projects/$target/board" -Headers $headers).sections[1].id
+    $uncodedColumn = (Invoke-RestMethod -Uri "$api/projects/$uncoded/board" -Headers $headers).sections[0].id
+
+    # This PostgreSQL container starts empty. Use task 13 for the documented acceptance scenario.
+    Invoke-StandCompose exec -T postgres psql -U stasis_board -d stasis_board -v ON_ERROR_STOP=1 `
+        -c "SELECT setval(pg_get_serial_sequence('task', 'id'), 12)" | Out-Null
+    $task = New-DemoResource "projects/$source/tasks" @{
+        sectionId = $sourceColumn
+        name = 'Согласовать общий сценарий'
+        description = 'Сверить шаги и ожидаемый результат на обеих досках.'
+    }
+    New-DemoResource "projects/$source/tasks/$($task.id)/placements" @{ targetProjectId = $target; sectionId = $targetColumn } | Out-Null
+    New-DemoResource "projects/$source/members" @{ login = 'board-member' } | Out-Null
+    New-DemoResource "projects/$uncoded/tasks" @{ sectionId = $uncodedColumn; name = 'Задача без ключа' } | Out-Null
+    Invoke-StandCompose exec -T backend php bin/console stasis:token:revoke board-owner --no-interaction | Out-Null
+}
+
 $previous = @{}
 Push-Location (Join-Path $PSScriptRoot '..')
 try {
@@ -84,6 +117,9 @@ try {
         }
         $address = (Invoke-StandCompose port frontend 80).Trim()
         if (!$isTest) {
+            if ($Stand -eq 'Lookup') {
+                Initialize-LookupReview $address
+            }
             Write-Output "Review stand: http://$address/"
             return
         }

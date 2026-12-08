@@ -4,6 +4,15 @@ export type Project = ProjectFields & { id: number; ownerId: number; code?: stri
 export type ProjectSection = { id: number; name: string; ownerId: number }
 export type ProjectMember = { id: number; login: string; role: 'owner' | 'member' }
 export type BoardTask = ProjectFields & { id: number; sectionId: number; position: number; key?: string }
+export type TaskPlacement = {
+  projectId: number
+  projectName: string
+  sectionId: number
+  sectionName: string
+  position: number
+  key?: string
+}
+export type TaskDetails = Pick<BoardTask, 'id' | 'name' | 'description'> & { placements: TaskPlacement[] }
 export type BoardSection = { id: number; name: string; tasks: BoardTask[] }
 export type ProjectBoard = { projectId: number; sections: BoardSection[] }
 
@@ -74,6 +83,10 @@ export function createTask(projectId: string, fields: Partial<ProjectFields> & {
 
 export function getTask(projectId: string, taskId: number): Promise<BoardTask> {
   return fetch(collection + '/' + projectId + '/tasks/' + taskId, { cache: 'no-store' }).then(json<BoardTask>)
+}
+
+export function getTaskById(taskId: string, signal: AbortSignal): Promise<TaskDetails> {
+  return fetch('/api/tasks/' + taskId, { cache: 'no-store', signal }).then(json<TaskDetails>)
 }
 
 export function updateTask(projectId: string, taskId: number, changes: Partial<ProjectFields>, accountId: number): Promise<BoardTask> {

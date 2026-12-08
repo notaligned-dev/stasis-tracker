@@ -15,6 +15,19 @@ $renamed = ['id' => 7, 'name' => 'Проверка'];
 expectJson(request(['projects:sections:rename', '5', '7', 'Проверка'], $token, 'PATCH /api/projects/5/sections/7 HTTP/1.1', '200 OK', json_encode($renamed), requestData: ['name' => 'Проверка']), $renamed);
 expectJson(request(['tasks:create', '5', '7', $task['name'], '--description='.$task['description']], $token, 'POST /api/projects/5/tasks HTTP/1.1', '201 Created', json_encode($task), requestData: ['sectionId' => 7, 'name' => $task['name'], 'description' => $task['description']]), $task);
 expectJson(request(['tasks:show', '5', '42'], $token, 'GET /api/projects/5/tasks/42 HTTP/1.1', '200 OK', json_encode($task)), $task);
+$global = ['id' => 42, 'name' => $task['name'], 'description' => $task['description'], 'placements' => [
+    ['projectId' => 5, 'projectName' => 'Системный анализ', 'sectionId' => 7, 'sectionName' => 'Ревью', 'position' => 0, 'key' => 'SA-42'],
+    ['projectId' => 9, 'projectName' => 'Без кода', 'sectionId' => 11, 'sectionName' => 'В работе', 'position' => 2],
+]];
+foreach (['42', 'sa-42'] as $reference) {
+    expectJson(request(['tasks:show', $reference], $token, 'GET /api/tasks/'.$reference.' HTTP/1.1', '200 OK', json_encode($global)), $global);
+}
+$hidden = request(['tasks:show', 'UX-42'], $token, 'GET /api/tasks/UX-42 HTTP/1.1', '404 Not Found', '{"error":"task_not_found"}');
+$missing = request(['tasks:show', '9999'], $token, 'GET /api/tasks/9999 HTTP/1.1', '404 Not Found', '{"error":"task_not_found"}');
+expectError($hidden, '404', $token);
+check($hidden === $missing, 'Hidden and missing tasks must return the same diagnostic.');
+$malformed = request(['tasks:show', '42'], $token, 'GET /api/tasks/42 HTTP/1.1', '200 OK', '{"id":42,"name":"Task","description":"","placements":[{"projectId":5}]}');
+expectError($malformed, 'JSON', $token);
 $cleared = array_replace($task, ['description' => '']);
 expectJson(request(['tasks:update', '5', '42', '--description='], $token, 'PATCH /api/projects/5/tasks/42 HTTP/1.1', '200 OK', json_encode($cleared), requestData: ['description' => '']), $cleared);
 

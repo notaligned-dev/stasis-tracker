@@ -4,6 +4,7 @@ import BoardEditor from './BoardEditor.vue'
 import ProjectSidebar from './ProjectSidebar.vue'
 import TaskCard from './TaskCard.vue'
 import TaskPanel from './TaskPanel.vue'
+import TaskCopyActions from './TaskCopyActions.vue'
 import TaskMoveForm from './TaskMoveForm.vue'
 import TaskPlacementForm from './TaskPlacementForm.vue'
 import { TaskDrafts } from './TaskDrafts'
@@ -507,12 +508,17 @@ onMounted(load)
       <template v-if="taskAction.kind === 'view-task' && !editorInitial" #footer>
         <button ref="viewEditButton" class="button button-primary" type="button" :disabled="checkingEditor || pending"
           @click="beginTaskEdit">{{ checkingEditor ? 'Открываем редактор…' : 'Редактировать' }}</button>
+        <TaskCopyActions class="board-task-copy" :task-id="activeTask.task.id" />
       </template>
     </TaskPanel>
   </div>
 </template>
 
 <style scoped>
+.board-task-copy {
+  margin-top: 0.6rem;
+}
+
 .board-layout {
   --task-panel-width: clamp(22rem, 30vw, 27rem);
   display: grid;
