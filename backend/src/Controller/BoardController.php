@@ -83,7 +83,7 @@ final class BoardController
         if (!isset($fields['name'], $fields['sectionId'])) {
             return $this->error('invalid_task', Response::HTTP_BAD_REQUEST);
         }
-        $task = $this->boards->createTask($project->getId(), $fields['sectionId'], $fields['name'], $fields['description'] ?? '');
+        $task = $this->boards->createTask($project->getId(), $fields['sectionId'], $fields['name'], $fields['description'] ?? '', $user->getId());
 
         return $this->found($this->taskData($project, $task), 'section_not_found', Response::HTTP_CREATED);
     }
@@ -113,7 +113,7 @@ final class BoardController
             return $this->error('invalid_task', Response::HTTP_BAD_REQUEST);
         }
         $taskId = $this->positiveId($taskId);
-        $task = null === $taskId ? null : $this->boards->updateTask($project->getId(), $taskId, $fields['name'] ?? null, $fields['description'] ?? null);
+        $task = null === $taskId ? null : $this->boards->updateTask($project->getId(), $taskId, $fields['name'] ?? null, $fields['description'] ?? null, $user->getId());
 
         return $this->found($this->taskData($project, $task), 'task_not_found');
     }
@@ -134,7 +134,7 @@ final class BoardController
             return $target;
         }
         $taskId = $this->positiveId($taskId);
-        $result = null === $taskId ? 'task_not_found' : $this->boards->placeTask($project->getId(), $taskId, $target->getId(), $fields['sectionId']);
+        $result = null === $taskId ? 'task_not_found' : $this->boards->placeTask($project->getId(), $taskId, $target->getId(), $fields['sectionId'], $user->getId());
 
         return match ($result) {
             'task_not_found', 'section_not_found' => $this->error($result, Response::HTTP_NOT_FOUND),
@@ -155,7 +155,7 @@ final class BoardController
             return $this->error('invalid_move', Response::HTTP_BAD_REQUEST);
         }
         $taskId = $this->positiveId($taskId);
-        $result = null === $taskId ? 'task_not_found' : $this->boards->moveTask($project->getId(), $taskId, $fields['sectionId'], $fields['beforeTaskId'] ?? null);
+        $result = null === $taskId ? 'task_not_found' : $this->boards->moveTask($project->getId(), $taskId, $fields['sectionId'], $fields['beforeTaskId'] ?? null, $user->getId());
 
         return is_array($result) ? $this->respond($this->taskData($project, $result)) : $this->error($result, Response::HTTP_NOT_FOUND);
     }
@@ -168,7 +168,7 @@ final class BoardController
             return $project;
         }
         $taskId = $this->positiveId($taskId);
-        $result = null === $taskId ? 'task_not_found' : $this->boards->removePlacement($project->getId(), $taskId, $this->projects->visibleIds($user));
+        $result = null === $taskId ? 'task_not_found' : $this->boards->removePlacement($project->getId(), $taskId, $this->projects->visibleIds($user), $user->getId());
 
         return match ($result) {
             'task_not_found' => $this->error($result, Response::HTTP_NOT_FOUND),

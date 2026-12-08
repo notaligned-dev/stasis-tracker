@@ -10,7 +10,7 @@ final class Boards
 {
     private const DEFAULT_SECTIONS = ['К работе', 'В работе', 'Готово'];
 
-    public function __construct(private Connection $connection)
+    public function __construct(private Connection $connection, private TaskHistory $history)
     {
     }
 
@@ -81,9 +81,9 @@ final class Boards
         return $updated ? ['id' => $sectionId, 'name' => $name] : null;
     }
 
-    public function createTask(int $projectId, int $sectionId, string $name, string $description): ?array
+    public function createTask(int $projectId, int $sectionId, string $name, string $description, int $authorId): ?array
     {
-        return $this->connection->transactional(function () use ($projectId, $sectionId, $name, $description): ?array {
+        return $this->connection->transactional(function () use ($projectId, $sectionId, $name, $description, $authorId): ?array {
             $this->lockBoard($projectId);
             if (!$this->sectionExists($projectId, $sectionId)) {
                 return null;
@@ -94,15 +94,19 @@ final class Boards
                 [$name, $description],
             );
             $position = $this->appendTask($projectId, $sectionId, $id);
+            $task = ['id' => $id, 'name' => $name, 'description' => $description, 'sectionId' => $sectionId, 'position' => $position];
+            $this->history->record($id, $authorId, TaskHistoryOperation::Created, $projectId, null, [
+                'name' => $name, 'description' => $description, ...$this->placement($task),
+            ]);
 
-            return ['id' => $id, 'name' => $name, 'description' => $description, 'sectionId' => $sectionId, 'position' => $position];
+            return $task;
         });
     }
 
     /** @return array|'task_not_found'|'section_not_found'|'placement_exists' */
-    public function placeTask(int $projectId, int $taskId, int $targetProjectId, int $sectionId): array|string
+    public function placeTask(int $projectId, int $taskId, int $targetProjectId, int $sectionId, int $authorId): array|string
     {
-        return $this->connection->transactional(function () use ($projectId, $taskId, $targetProjectId, $sectionId): array|string {
+        return $this->connection->transactional(function () use ($projectId, $taskId, $targetProjectId, $sectionId, $authorId): array|string {
             $task = $this->lockTask($projectId, $taskId);
             if (null === $task) {
                 return 'task_not_found';
@@ -117,15 +121,16 @@ final class Boards
 
             $task['sectionId'] = $sectionId;
             $task['position'] = $this->appendTask($targetProjectId, $sectionId, $taskId);
+            $this->history->record($taskId, $authorId, TaskHistoryOperation::PlacementAdded, $targetProjectId, null, $this->placement($task));
 
             return $task;
         });
     }
 
     /** @return array|'task_not_found'|'section_not_found'|'anchor_not_found' */
-    public function moveTask(int $projectId, int $taskId, int $sectionId, ?int $beforeTaskId): array|string
+    public function moveTask(int $projectId, int $taskId, int $sectionId, ?int $beforeTaskId, int $authorId): array|string
     {
-        return $this->connection->transactional(function () use ($projectId, $taskId, $sectionId, $beforeTaskId): array|string {
+        return $this->connection->transactional(function () use ($projectId, $taskId, $sectionId, $beforeTaskId, $authorId): array|string {
             $this->lockBoard($projectId);
             $task = $this->findTask($projectId, $taskId);
             if (null === $task) {
@@ -135,20 +140,34 @@ final class Boards
                 return 'section_not_found';
             }
 
-            $destination = $this->orderedTaskIds($projectId, $sectionId, $taskId);
+            $previousDestination = $this->orderedTaskIds($projectId, $sectionId);
+            $destination = array_values(array_diff($previousDestination, [$taskId]));
             $position = null === $beforeTaskId ? count($destination) : array_search($beforeTaskId, $destination, true);
             if (false === $position) {
                 return 'anchor_not_found';
             }
             array_splice($destination, $position, 0, [$taskId]);
 
+            $sourceId = $task['sectionId'];
             $order = [$sectionId => $destination];
-            if ($task['sectionId'] !== $sectionId) {
-                $order[$task['sectionId']] = $this->orderedTaskIds($projectId, $task['sectionId'], $taskId);
+            $previousSource = $previousDestination;
+            if ($sourceId !== $sectionId) {
+                $previousSource = $this->orderedTaskIds($projectId, $sourceId);
+                $order[$sourceId] = array_values(array_diff($previousSource, [$taskId]));
             }
             $this->writeOrder($projectId, $order);
 
-            return array_replace($task, ['sectionId' => $sectionId, 'position' => $position]);
+            $updated = array_replace($task, ['sectionId' => $sectionId, 'position' => $position]);
+            // Rewriting a gapped column can change positions without changing the order.
+            if ($destination !== $previousDestination) {
+                $this->history->record(
+                    $taskId, $authorId, TaskHistoryOperation::Moved, $projectId,
+                    [...$this->placement($task), 'index' => array_search($taskId, $previousSource, true)],
+                    [...$this->placement($updated), 'index' => $position],
+                );
+            }
+
+            return $updated;
         });
     }
 
@@ -156,13 +175,15 @@ final class Boards
      * @param list<int> $visibleProjectIds
      * @return array{id: int}|'task_not_found'|'last_accessible_placement'
      */
-    public function removePlacement(int $projectId, int $taskId, array $visibleProjectIds): array|string
+    public function removePlacement(int $projectId, int $taskId, array $visibleProjectIds, int $authorId): array|string
     {
-        return $this->connection->transactional(function () use ($projectId, $taskId, $visibleProjectIds): array|string {
+        return $this->connection->transactional(function () use ($projectId, $taskId, $visibleProjectIds, $authorId): array|string {
             if (null === $this->lockTask($projectId, $taskId)) {
                 return 'task_not_found';
             }
             $this->lockBoard($projectId);
+            // A concurrent move can change the placement while the board lock is pending.
+            $task = $this->findTask($projectId, $taskId);
             $remaining = $this->connection->fetchOne(
                 'SELECT 1 FROM task_placement WHERE task_id = ? AND project_id <> ? AND project_id IN (?) LIMIT 1',
                 [$taskId, $projectId, $visibleProjectIds],
@@ -172,6 +193,7 @@ final class Boards
                 return 'last_accessible_placement';
             }
             $this->connection->delete('task_placement', ['project_id' => $projectId, 'task_id' => $taskId]);
+            $this->history->record($taskId, $authorId, TaskHistoryOperation::PlacementRemoved, $projectId, $this->placement($task), null);
 
             return ['id' => $taskId];
         });
@@ -189,18 +211,23 @@ final class Boards
         return false === $row ? null : $this->taskData($row);
     }
 
-    public function updateTask(int $projectId, int $taskId, ?string $name, ?string $description): ?array
+    public function updateTask(int $projectId, int $taskId, ?string $name, ?string $description, int $authorId): ?array
     {
-        return $this->connection->transactional(function () use ($projectId, $taskId, $name, $description): ?array {
+        return $this->connection->transactional(function () use ($projectId, $taskId, $name, $description, $authorId): ?array {
             $task = $this->lockTask($projectId, $taskId);
             if (null === $task) {
                 return null;
             }
-            $task['name'] = $name ?? $task['name'];
-            $task['description'] = $description ?? $task['description'];
-            $this->connection->update('task', ['name' => $task['name'], 'description' => $task['description']], ['id' => $taskId]);
+            $updated = ['name' => $name ?? $task['name'], 'description' => $description ?? $task['description']];
+            $changes = array_diff_assoc($updated, $task);
+            if ([] !== $changes) {
+                $this->connection->update('task', $changes, ['id' => $taskId]);
+                $this->history->record(
+                    $taskId, $authorId, TaskHistoryOperation::Updated, null, array_intersect_key($task, $changes), $changes,
+                );
+            }
 
-            return $task;
+            return array_replace($task, $changes);
         });
     }
 
@@ -233,11 +260,11 @@ final class Boards
     }
 
     /** @return list<int> */
-    private function orderedTaskIds(int $projectId, int $sectionId, int $exceptTaskId): array
+    private function orderedTaskIds(int $projectId, int $sectionId): array
     {
         return array_map(intval(...), $this->connection->fetchFirstColumn(
-            'SELECT task_id FROM task_placement WHERE project_id = ? AND section_id = ? AND task_id <> ? ORDER BY position',
-            [$projectId, $sectionId, $exceptTaskId],
+            'SELECT task_id FROM task_placement WHERE project_id = ? AND section_id = ? ORDER BY position',
+            [$projectId, $sectionId],
         ));
     }
 
@@ -268,6 +295,11 @@ final class Boards
              RETURNING position',
             [$projectId, $taskId, $sectionId, $sectionId],
         );
+    }
+
+    private function placement(array $task): array
+    {
+        return ['sectionId' => $task['sectionId'], 'position' => $task['position']];
     }
 
     private function taskData(array $row): array

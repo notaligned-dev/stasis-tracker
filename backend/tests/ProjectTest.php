@@ -3,9 +3,11 @@
 namespace App\Tests;
 
 use App\Board\Boards;
+use App\Board\TaskHistory;
 use App\Entity\User;
 use Doctrine\DBAL\Connection;
 use Doctrine\DBAL\DriverManager;
+use Doctrine\DBAL\Exception\DriverException;
 use Doctrine\ORM\EntityManagerInterface;
 use PHPUnit\Framework\Attributes\DataProvider;
 use Symfony\Bundle\FrameworkBundle\Console\Application;
@@ -44,6 +46,7 @@ final class ProjectTest extends WebTestCase
         }
         foreach ($this->taskIds as $id) {
             $this->connection->delete('task', ['id' => $id]);
+            $this->connection->delete('task_history', ['task_id' => $id]);
         }
         foreach ($this->accountIds as $id) {
             $this->connection->delete('app_user', ['id' => $id]);
@@ -684,6 +687,188 @@ final class ProjectTest extends WebTestCase
         self::assertSame($shared, $this->request('GET', $other.'/tasks/'.$moved, 200, headers: $owner));
     }
 
+    public function testTaskCreationRecordsOneHistoryEventWithFirstPlacement(): void
+    {
+        [$authorId, , $token] = $this->createAccount();
+        $owner = ['HTTP_AUTHORIZATION' => 'Bearer '.$token];
+        $project = $this->createProjectForBoard($owner);
+        $section = $this->request('GET', $project.'/board', 200, headers: $owner)['sections'][0]['id'];
+        $taskId = $this->createBoardTask($project, $section, 'Задача с историей', $owner);
+
+        self::assertEquals([[
+            'operation' => 'created',
+            'author_id' => $authorId,
+            'project_id' => (int) basename($project),
+            'old_values' => null,
+            'new_values' => ['name' => 'Задача с историей', 'description' => '', 'sectionId' => $section, 'position' => 0],
+        ]], $this->taskHistory($taskId));
+        self::assertTrue((bool) $this->connection->fetchOne(
+            "SELECT created_at BETWEEN statement_timestamp() - interval '1 minute' AND statement_timestamp()
+             FROM task_history WHERE task_id = ?",
+            [$taskId],
+        ));
+    }
+
+    public function testTaskHistoryRecordsSharedEditsAndPlacementChangesOnlyOnce(): void
+    {
+        [$ownerId, , $ownerToken] = $this->createAccount();
+        [$memberId, $memberLogin] = $this->createAccount();
+        $outsider = ['HTTP_AUTHORIZATION' => 'Bearer '.$this->createAccount()[2]];
+        $owner = ['HTTP_AUTHORIZATION' => 'Bearer '.$ownerToken];
+        $first = $this->createProjectForBoard($owner);
+        $second = $this->createProjectForBoard($owner);
+        $firstId = (int) basename($first);
+        $secondId = (int) basename($second);
+        [$left, $right] = array_column($this->request('GET', $first.'/board', 200, headers: $owner)['sections'], 'id');
+        $other = $this->request('GET', $second.'/board', 200, headers: $owner)['sections'][0]['id'];
+        $this->request('POST', $second.'/members', 200, ['login' => $memberLogin], $owner);
+        $taskId = $this->createBoardTask($first, $left, 'Original', $owner);
+        $neighbour = $this->createBoardTask($first, $left, 'Neighbour', $owner);
+        $source = $first.'/tasks/'.$taskId;
+        $target = $second.'/tasks/'.$taskId;
+        $placement = ['targetProjectId' => $secondId, 'sectionId' => $other];
+
+        $this->request('DELETE', $source.'/placement', 409, headers: $owner);
+        $this->request('PATCH', $source, 404, ['name' => 'Unauthorized'], $outsider);
+        $this->request('POST', $source.'/placements', 201, $placement, $owner);
+        $this->request('POST', $source.'/placements', 409, $placement, $owner);
+        $this->request('PATCH', $source.'/placement', 404, ['sectionId' => $left, 'beforeTaskId' => $taskId], $owner);
+        self::assertCount(2, $this->taskHistory($taskId));
+
+        $this->request('PATCH', $source.'/placement', 200, ['sectionId' => $left], $owner);
+        $this->request('PATCH', $source.'/placement', 200, ['sectionId' => $left], $owner);
+        $this->request('PATCH', $source.'/placement', 200, ['sectionId' => $right], $owner);
+        $csrf = ['HTTP_X_CSRF_TOKEN' => $this->signIn($memberLogin)];
+        $this->request('PATCH', $target, 200, ['name' => 'Renamed', 'description' => ''], $csrf);
+        $this->request('PATCH', $target, 200, ['name' => 'Renamed'], $csrf);
+        $this->request('POST', '/api/tasks/'.$taskId.'/comments', 201, ['text' => 'Discussion'], $csrf);
+
+        $this->browser->restart();
+        self::assertSame('Renamed', $this->request('GET', $source, 200, headers: $owner)['name']);
+        $this->request('DELETE', $source.'/placement', 200, headers: $owner);
+        $this->request('DELETE', $source.'/placement', 404, headers: $owner);
+        self::assertCount(1, $this->taskHistory($neighbour));
+
+        $events = $this->taskHistory($taskId);
+        self::assertSame(['created', 'placement_added', 'moved', 'moved', 'updated', 'placement_removed'], array_column($events, 'operation'));
+        self::assertSame([$firstId, $secondId, $firstId, $firstId, null, $firstId], array_column($events, 'project_id'));
+        self::assertSame([$ownerId, $ownerId, $ownerId, $ownerId, $memberId, $ownerId], array_column($events, 'author_id'));
+        self::assertEquals(['sectionId' => $other, 'position' => 0], $events[1]['new_values']);
+        self::assertEquals(['sectionId' => $left, 'position' => 0, 'index' => 0], $events[2]['old_values']);
+        self::assertEquals(['sectionId' => $left, 'position' => 1, 'index' => 1], $events[2]['new_values']);
+        self::assertSame($events[2]['new_values'], $events[3]['old_values']);
+        self::assertEquals(['sectionId' => $right, 'position' => 0, 'index' => 0], $events[3]['new_values']);
+        self::assertEquals(['sectionId' => $right, 'position' => 0], $events[5]['old_values']);
+        self::assertSame(['name' => 'Original'], $events[4]['old_values']);
+        self::assertSame(['name' => 'Renamed'], $events[4]['new_values']);
+
+        // Exercise the retention guarantee without adding a public deletion operation.
+        $this->connection->delete('task', ['id' => $taskId]);
+        self::assertSame($events, $this->taskHistory($taskId));
+    }
+
+    public function testTaskHistoryDistinguishesCompactionFromRealMovesInGappedColumn(): void
+    {
+        $owner = ['HTTP_AUTHORIZATION' => 'Bearer '.$this->createAccount()[2]];
+        $project = $this->createProjectForBoard($owner);
+        $section = $this->request('GET', $project.'/board', 200, headers: $owner)['sections'][0]['id'];
+        $tasks = [
+            $this->createBoardTask($project, $section, 'First', $owner),
+            $this->createBoardTask($project, $section, 'Middle', $owner),
+            $this->createBoardTask($project, $section, 'Last', $owner),
+        ];
+        [$first, $middle, $last] = $tasks;
+        $this->connection->update('task_placement', ['position' => 4], ['task_id' => $last]);
+        $this->connection->update('task_placement', ['position' => 2], ['task_id' => $middle]);
+
+        $this->request('PATCH', $project.'/tasks/'.$first.'/placement', 200, ['sectionId' => $section, 'beforeTaskId' => $middle], $owner);
+        $this->assertBoardOrder($project, $owner, [$tasks, [], []]);
+        foreach ($tasks as $task) {
+            self::assertCount(1, $this->taskHistory($task));
+        }
+
+        $this->connection->update('task_placement', ['position' => 4], ['task_id' => $last]);
+        $this->connection->update('task_placement', ['position' => 2], ['task_id' => $middle]);
+        $this->request('PATCH', $project.'/tasks/'.$middle.'/placement', 200, ['sectionId' => $section], $owner);
+        $event = $this->taskHistory($middle)[1];
+        self::assertEquals(['sectionId' => $section, 'position' => 2, 'index' => 1], $event['old_values']);
+        self::assertEquals(['sectionId' => $section, 'position' => 2, 'index' => 2], $event['new_values']);
+        $this->assertBoardOrder($project, $owner, [[$first, $last, $middle], [], []]);
+    }
+
+    public function testTaskHistoryWriteFailureRollsBackBoardChanges(): void
+    {
+        [$authorId, , $token] = $this->createAccount();
+        $owner = ['HTTP_AUTHORIZATION' => 'Bearer '.$token];
+        $first = $this->createProjectForBoard($owner);
+        $second = $this->createProjectForBoard($owner);
+        $third = $this->createProjectForBoard($owner);
+        [$left, $right] = array_column($this->request('GET', $first.'/board', 200, headers: $owner)['sections'], 'id');
+        $other = $this->request('GET', $second.'/board', 200, headers: $owner)['sections'][0]['id'];
+        $thirdSection = $this->request('GET', $third.'/board', 200, headers: $owner)['sections'][0]['id'];
+        $taskId = $this->createBoardTask($first, $left, 'Original', $owner);
+        $this->createBoardTask($first, $left, 'Neighbour', $owner);
+        $source = $first.'/tasks/'.$taskId;
+        $this->request('POST', $source.'/placements', 201, ['targetProjectId' => (int) basename($second), 'sectionId' => $other], $owner);
+        $boards = [];
+        foreach ([$first, $second, $third] as $project) {
+            $boards[$project] = $this->request('GET', $project.'/board', 200, headers: $owner);
+        }
+        $events = $this->taskHistory($taskId);
+        $taskCount = $this->connection->fetchOne('SELECT count(*) FROM task');
+
+        $this->connection->executeStatement(
+            'ALTER TABLE task_history ADD CONSTRAINT test_reject_history CHECK (author_id <> '.(int) $authorId.') NOT VALID',
+        );
+        try {
+            $this->browser->catchExceptions(false);
+            foreach ([
+                ['POST', $first.'/tasks', ['name' => 'Rejected', 'sectionId' => $left]],
+                ['PATCH', $source, ['name' => 'Rejected', 'description' => 'Discard me']],
+                ['PATCH', $source.'/placement', ['sectionId' => $right]],
+                ['POST', $source.'/placements', ['targetProjectId' => (int) basename($third), 'sectionId' => $thirdSection]],
+                ['DELETE', $source.'/placement', null],
+            ] as [$method, $path, $fields]) {
+                try {
+                    $this->browser->request($method, $path, server: $owner + ['CONTENT_TYPE' => 'application/json'], content: json_encode($fields, JSON_THROW_ON_ERROR));
+                    self::fail('PostgreSQL must reject the history insert for '.$method.' '.$path);
+                } catch (DriverException $error) {
+                    self::assertSame('23514', $error->getSQLState());
+                    self::assertStringContainsString('test_reject_history', $error->getMessage());
+                }
+            }
+
+            foreach ($boards as $project => $board) {
+                self::assertSame($board, $this->request('GET', $project.'/board', 200, headers: $owner));
+            }
+            self::assertSame($taskCount, $this->connection->fetchOne('SELECT count(*) FROM task'));
+            self::assertSame($events, $this->taskHistory($taskId));
+        } finally {
+            $this->connection->executeStatement('ALTER TABLE task_history DROP CONSTRAINT test_reject_history');
+        }
+        $this->request('PATCH', $source, 200, ['name' => 'Accepted', 'description' => 'Keep me'], $owner);
+        $written = $this->taskHistory($taskId);
+        self::assertSame(['name' => 'Original', 'description' => ''], $written[2]['old_values']);
+        self::assertSame(['name' => 'Accepted', 'description' => 'Keep me'], $written[2]['new_values']);
+    }
+
+    private function taskHistory(int $taskId): array
+    {
+        $events = $this->connection->fetchAllAssociative(
+            'SELECT operation, author_id, project_id, old_values, new_values FROM task_history WHERE task_id = ? ORDER BY id',
+            [$taskId],
+        );
+        foreach ($events as &$event) {
+            foreach (['old_values', 'new_values'] as $field) {
+                if (null !== $event[$field]) {
+                    $event[$field] = json_decode($event[$field], true, flags: JSON_THROW_ON_ERROR);
+                }
+            }
+        }
+
+        return $events;
+    }
+
     public static function concurrentBoardWrites(): iterable
     {
         yield 'move in the opposite direction' => ['moveTask'];
@@ -695,7 +880,8 @@ final class ProjectTest extends WebTestCase
     #[DataProvider('concurrentBoardWrites')]
     public function testMoveSerializesWithAnotherPlacementWrite(string $operation): void
     {
-        $owner = ['HTTP_AUTHORIZATION' => 'Bearer '.$this->createAccount()[2]];
+        [$authorId, , $token] = $this->createAccount();
+        $owner = ['HTTP_AUTHORIZATION' => 'Bearer '.$token];
         $project = $this->createProjectForBoard($owner);
         $other = $this->createProjectForBoard($owner);
         $projectId = (int) basename($project);
@@ -716,10 +902,13 @@ final class ProjectTest extends WebTestCase
             'placeTask' => [$otherId, $external, $projectId, $right],
             'removePlacement' => [$projectId, $x, [$projectId, $otherId]],
         };
+        $args[] = $authorId;
         $connectionParams = $this->connection->getParams();
         $reader = DriverManager::getConnection($connectionParams);
-        $readerBoards = new Boards($reader);
+        $readerBoards = new Boards($reader, new TaskHistory($reader));
         $before = $readerBoards->read($projectId);
+        $historySql = 'SELECT count(*) FROM task_history WHERE task_id = ?';
+        $previousCount = $reader->fetchOne($historySql, [$a]);
         $writerPid = $this->connection->fetchOne('SELECT pg_backend_pid()');
         $workerCode = <<<'PHP'
             require 'vendor/autoload.php';
@@ -727,13 +916,13 @@ final class ProjectTest extends WebTestCase
             $db = Doctrine\DBAL\DriverManager::getConnection($params);
             $db->executeStatement("SET statement_timeout = '10s'");
             echo $db->fetchOne('SELECT pg_backend_pid()'), PHP_EOL;
-            $boards = new App\Board\Boards($db);
+            $boards = new App\Board\Boards($db, new App\Board\TaskHistory($db));
             echo json_encode($boards->{$argv[1]}(...json_decode($argv[2], true, flags: JSON_THROW_ON_ERROR)), JSON_THROW_ON_ERROR);
             PHP;
         $worker = null;
         $this->connection->beginTransaction();
         try {
-            $moved = (new Boards($this->connection))->moveTask($projectId, $a, $right, $x);
+            $moved = (new Boards($this->connection, new TaskHistory($this->connection)))->moveTask($projectId, $a, $right, $x, $authorId);
             self::assertSame($right, $moved['sectionId']);
             $worker = proc_open(
                 [PHP_BINARY, '-r', $workerCode, $operation, json_encode($args, JSON_THROW_ON_ERROR)],
@@ -757,6 +946,7 @@ final class ProjectTest extends WebTestCase
             } while (!$blocked && microtime(true) < $deadline);
             self::assertTrue($blocked, 'The second PostgreSQL connection must wait for the first writer.');
             self::assertSame($before, $readerBoards->read($projectId), 'Uncommitted ordering must be invisible.');
+            self::assertSame($previousCount, $reader->fetchOne($historySql, [$a]), 'Uncommitted events must be invisible.');
             $this->connection->commit();
             $output = stream_get_contents($pipes[1]);
             fclose($pipes[1]);
@@ -773,6 +963,19 @@ final class ProjectTest extends WebTestCase
                 'createTask', 'placeTask' => [[$b], [$a, $x, $y, $written['id']], []],
                 'removePlacement' => [[$b], [$a, $y], []],
             };
+            self::assertSame((int) $previousCount + 1, (int) $reader->fetchOne($historySql, [$a]));
+            $events = $this->taskHistory($written['id']);
+            $secondEvent = end($events);
+            self::assertSame(match ($operation) {
+                'moveTask' => 'moved',
+                'createTask' => 'created',
+                'placeTask' => 'placement_added',
+                'removePlacement' => 'placement_removed',
+            }, $secondEvent['operation']);
+            self::assertSame($projectId, $secondEvent['project_id']);
+            if (in_array($operation, ['moveTask', 'removePlacement'], true)) {
+                self::assertSame(1, $secondEvent['old_values']['position']);
+            }
             $sections = $readerBoards->read($projectId)['sections'];
             self::assertSame($expected, array_map(static fn (array $section): array => array_column($section['tasks'], 'id'), $sections));
             $positions = array_column($sections[1]['tasks'], 'position');

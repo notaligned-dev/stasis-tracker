@@ -1,7 +1,7 @@
 doctrine:
     dbal:
-        # The board tables are managed by SQL migrations for their composite constraints.
-        schema_filter: '~^(?!(board_section|task|task_placement)$)~'
+        # The board and history tables are managed by SQL migrations.
+        schema_filter: '~^(?!(board_section|task|task_placement|task_history)$)~'
         driver: pdo_pgsql
         host: '%env(POSTGRES_HOST)%'
         dbname: '%env(POSTGRES_DB)%'

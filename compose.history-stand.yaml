@@ -1,0 +1,10 @@
+services:
+  frontend:
+    ports: !override
+      - "127.0.0.1:8094:80"
+
+networks:
+  default:
+    ipam:
+      config:
+        - subnet: "${STASIS_HISTORY_SUBNET:-10.77.94.0/28}"
