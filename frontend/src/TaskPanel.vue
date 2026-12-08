@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { onMounted, ref, useId } from 'vue'
 
-defineProps<{ title: string; taskName: string; taskReference: string; section: string; pending: boolean; editing: boolean }>()
+defineProps<{ title: string; taskName: string; taskReference: string; section: string; pending: boolean; editing: boolean; tabbed?: boolean }>()
 const emit = defineEmits<{ dismiss: [] }>()
 const panel = ref<HTMLElement | null>(null)
 const heading = ref<HTMLHeadingElement | null>(null)
@@ -14,7 +14,7 @@ onMounted(() => {
 </script>
 
 <template>
-  <aside ref="panel" class="task-panel" :aria-labelledby="titleId" @keydown.esc.stop="emit('dismiss')">
+  <aside ref="panel" class="task-panel" :class="{ 'with-tabs': tabbed }" :aria-labelledby="titleId" @keydown.esc.stop="emit('dismiss')">
     <header class="panel-header">
       <div>
         <p class="panel-meta"><span>{{ taskReference }}</span><span class="tag">{{ section }}</span></p>
@@ -27,7 +27,7 @@ onMounted(() => {
         </svg>
       </button>
     </header>
-    <div class="panel-content" :class="{ 'with-editor': editing }">
+    <div class="panel-content" :class="{ 'flush-content': editing || tabbed }">
       <slot />
     </div>
     <footer v-if="$slots.footer" class="panel-footer">
@@ -102,7 +102,7 @@ onMounted(() => {
   overscroll-behavior: contain;
 }
 
-.panel-content.with-editor {
+.panel-content.flush-content {
   display: grid;
   grid-template-rows: minmax(0, 1fr);
   padding: 0;
@@ -118,6 +118,14 @@ onMounted(() => {
   .task-panel {
     border-inline-start: 0;
     border-top: 1px solid var(--color-border);
+  }
+
+  .with-tabs .panel-header {
+    padding-block: 0.6rem;
+  }
+
+  .with-tabs .panel-footer {
+    padding-block: 0.5rem;
   }
 }
 </style>

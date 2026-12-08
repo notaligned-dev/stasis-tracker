@@ -2,8 +2,9 @@
 import { onBeforeUnmount, onMounted, ref } from 'vue'
 import { getTaskById, ProjectRequestError, type TaskDetails } from './projectApi'
 import TaskCopyActions from './TaskCopyActions.vue'
+import TaskComments from './TaskComments.vue'
 
-const props = defineProps<{ taskId: string }>()
+const props = defineProps<{ taskId: string; accountId: number }>()
 const emit = defineEmits<{ unauthenticated: [] }>()
 const task = ref<TaskDetails | null>(null)
 const loading = ref(true)
@@ -43,6 +44,7 @@ onBeforeUnmount(() => controller.abort())
       <footer>
         <TaskCopyActions :task-id="task.id" />
       </footer>
+      <TaskComments class="page-comments" :task-id="task.id" :account-id="accountId" @unauthenticated="emit('unauthenticated')" />
     </template>
     <p v-else-if="missing" class="message task-state" role="alert">Задача недоступна.</p>
     <template v-else>
@@ -92,13 +94,25 @@ onBeforeUnmount(() => controller.abort())
   border-top: 1px solid var(--color-border);
 }
 
+.page-comments {
+  margin-top: 1.4rem;
+}
+
 .task-state {
   margin-top: 0;
 }
 
 @media (max-width: 50rem) {
   .task-page {
-    margin-inline: var(--page-gutter);
+    margin: 1rem var(--page-gutter) 2rem;
+  }
+
+  .task-page h3 {
+    margin-top: 1rem;
+  }
+
+  .task-page footer, .page-comments {
+    margin-top: 1rem;
   }
 }
 </style>

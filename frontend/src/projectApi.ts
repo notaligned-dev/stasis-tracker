@@ -13,6 +13,13 @@ export type TaskPlacement = {
   key?: string
 }
 export type TaskDetails = Pick<BoardTask, 'id' | 'name' | 'description'> & { placements: TaskPlacement[] }
+export type TaskComment = {
+  id: number
+  author: { id: number; login: string }
+  createdAt: string
+  text: string
+  source: 'web' | 'api' | 'ai'
+}
 export type BoardSection = { id: number; name: string; tasks: BoardTask[] }
 export type ProjectBoard = { projectId: number; sections: BoardSection[] }
 
@@ -87,6 +94,14 @@ export function getTask(projectId: string, taskId: number): Promise<BoardTask> {
 
 export function getTaskById(taskId: string, signal: AbortSignal): Promise<TaskDetails> {
   return fetch('/api/tasks/' + taskId, { cache: 'no-store', signal }).then(json<TaskDetails>)
+}
+
+export function listTaskComments(taskId: number, signal: AbortSignal): Promise<TaskComment[]> {
+  return fetch('/api/tasks/' + taskId + '/comments', { cache: 'no-store', signal }).then(json<TaskComment[]>)
+}
+
+export function addTaskComment(taskId: number, text: string, accountId: number): Promise<TaskComment> {
+  return writeProject('/api/tasks/' + taskId + '/comments', 'POST', { text }, accountId)
 }
 
 export function updateTask(projectId: string, taskId: number, changes: Partial<ProjectFields>, accountId: number): Promise<BoardTask> {

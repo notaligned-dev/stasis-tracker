@@ -4,6 +4,7 @@ import BoardEditor from './BoardEditor.vue'
 import ProjectSidebar from './ProjectSidebar.vue'
 import TaskCard from './TaskCard.vue'
 import TaskPanel from './TaskPanel.vue'
+import TaskDiscussionTabs from './TaskDiscussionTabs.vue'
 import TaskCopyActions from './TaskCopyActions.vue'
 import TaskMoveForm from './TaskMoveForm.vue'
 import TaskPlacementForm from './TaskPlacementForm.vue'
@@ -475,18 +476,18 @@ onMounted(load)
     <TaskPanel v-if="activeTask && taskAction && board && !loadError" id="task-panel"
       :key="taskAction.kind + '-' + taskAction.taskId" :title="panelTitle" :task-name="activeTask.task.name"
       :task-reference="activeTask.task.key ?? 'ID ' + activeTask.task.id" :section="activeTask.section.name" :pending="pending"
-      :editing="taskAction.kind === 'view-task' && !!editorInitial" @dismiss="closeTask">
+      :editing="taskAction.kind === 'view-task' && !!editorInitial" :tabbed="taskAction.kind === 'view-task' && !editorInitial"
+      @dismiss="closeTask">
       <template v-if="taskAction.kind === 'view-task'">
         <BoardEditor v-if="editorInitial"
           title="Редактирование задачи" submit-label="Сохранить задачу" :initial="editorInitial" :draft="editorDraft" task pane
           :pending="pending" :error="taskError" @draft="updateDraft(activeTask.task.id, $event)"
           @submit="editTask(activeTask.task, $event)" @cancel="cancelTaskEdit(activeTask.task.id)" />
-        <template v-else>
-          <h4 class="description-title">Описание</h4>
+        <TaskDiscussionTabs v-else :task-id="activeTask.task.id" :account-id="userId" @unauthenticated="emit('unauthenticated')">
           <p v-if="activeTask.task.description" class="full-description" tabindex="0">{{ activeTask.task.description }}</p>
           <p v-else class="empty-description">Описание пока не добавлено.</p>
           <p v-if="taskError" class="message" role="alert">{{ taskError }}</p>
-        </template>
+        </TaskDiscussionTabs>
       </template>
       <TaskMoveForm v-else-if="taskAction.kind === 'move-task'" :task="activeTask.task" :sections="board.sections" :pending="pending"
         @submit="(sectionId, beforeTaskId) => activeTask && moveCard(activeTask.task.id, sectionId, beforeTaskId, true)" @cancel="closeTask" />
@@ -506,9 +507,9 @@ onMounted(load)
         <p v-if="taskError" class="message" role="alert">{{ taskError }}</p>
       </form>
       <template v-if="taskAction.kind === 'view-task' && !editorInitial" #footer>
-        <button ref="viewEditButton" class="button button-primary" type="button" :disabled="checkingEditor || pending"
+        <button ref="viewEditButton" class="button button-primary task-edit-button" type="button" :disabled="checkingEditor || pending"
           @click="beginTaskEdit">{{ checkingEditor ? 'Открываем редактор…' : 'Редактировать' }}</button>
-        <TaskCopyActions class="board-task-copy" :task-id="activeTask.task.id" />
+        <TaskCopyActions class="board-task-copy" :task-id="activeTask.task.id" compact />
       </template>
     </TaskPanel>
   </div>
@@ -684,13 +685,8 @@ onMounted(load)
   color: var(--color-accent);
 }
 
-.description-title {
-  margin: 0 0 0.65rem;
-  font-size: 0.875rem;
-}
-
 .full-description, .empty-description {
-  margin: 0;
+  margin: 0.75rem 0 0;
   overflow-wrap: anywhere;
   line-height: 1.55;
 }
@@ -711,6 +707,55 @@ onMounted(load)
 
   .with-project-sidebar.with-task-panel {
     grid-template-rows: auto minmax(0, 1fr) minmax(0, 1.1fr);
+  }
+
+  .with-task-panel:has(:deep([data-task-comments-tab][aria-selected="true"])) {
+    grid-template-rows: minmax(0, 0.67fr) minmax(0, 1.35fr);
+
+    .board {
+      padding-block: 0.5rem 0;
+    }
+
+    .board-toolbar {
+      min-block-size: 1.75rem;
+    }
+
+    .board-header {
+      margin-block: 0.35rem;
+      gap: 0.45rem;
+    }
+
+    .board-header > .button {
+      min-height: 2.125rem;
+    }
+
+    .column {
+      flex-basis: min(19.375rem, 88%);
+      gap: 0.35rem;
+      padding: 0.45rem;
+    }
+
+    .column-rename {
+      width: 1.75rem;
+      min-height: 1.75rem;
+    }
+
+    .column-add {
+      min-height: 1.75rem;
+      padding-block: 0.2rem;
+    }
+  }
+
+  .with-project-sidebar.with-task-panel:has(:deep([data-task-comments-tab][aria-selected="true"])) {
+    grid-template-rows: auto minmax(0, 0.67fr) minmax(0, 1.35fr);
+  }
+
+  .task-edit-button {
+    min-height: 2.25rem;
+  }
+
+  .board-task-copy {
+    margin-top: 0.4rem;
   }
 }
 </style>

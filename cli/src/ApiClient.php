@@ -54,6 +54,8 @@ final class ApiClient
                 'project_section_name_taken' => 'У вас уже есть раздел с таким названием.',
                 'invalid_project_section' => 'Проверьте название или ID раздела проектов.',
                 'project_section_not_found' => 'Раздел проектов недоступен для этого действия.',
+                'invalid_comment' => 'Передайте непустой текст комментария.',
+                'invalid_comment_source' => 'Для --source укажите api или ai.',
                 default => sprintf('API вернул HTTP %d.', $status),
             };
             throw new RuntimeException($message);

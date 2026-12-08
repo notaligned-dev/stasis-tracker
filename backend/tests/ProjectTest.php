@@ -266,6 +266,73 @@ final class ProjectTest extends WebTestCase
         self::assertSame($missing, $this->request('GET', $lookup.$task, 404));
     }
 
+    public function testGlobalTaskCommentsShareAccessAndRecordSource(): void
+    {
+        [$ownerId, $ownerLogin, $ownerToken] = $this->createAccount();
+        [$memberId, $memberLogin, $memberToken] = $this->createAccount();
+        [, , $outsiderToken] = $this->createAccount();
+        $owner = ['HTTP_AUTHORIZATION' => 'Bearer '.$ownerToken];
+        $member = ['HTTP_AUTHORIZATION' => 'Bearer '.$memberToken];
+        $outsider = ['HTTP_AUTHORIZATION' => 'Bearer '.$outsiderToken];
+        $source = $this->createProjectForBoard($owner);
+        $target = $this->createProjectForBoard($owner);
+        $sourceColumn = $this->request('GET', $source.'/board', 200, headers: $owner)['sections'][0]['id'];
+        $targetColumn = $this->request('GET', $target.'/board', 200, headers: $owner)['sections'][1]['id'];
+        $task = $this->createBoardTask($source, $sourceColumn, 'Общее обсуждение', $owner);
+        $this->request('POST', $source.'/tasks/'.$task.'/placements', 201, [
+            'targetProjectId' => (int) basename($target), 'sectionId' => $targetColumn,
+        ], $owner);
+        $this->request('POST', $source.'/members', 200, ['login' => $memberLogin], $owner);
+        $path = '/api/tasks/'.$task.'/comments';
+        $unknown = '/api/tasks/2147483647/comments';
+        $missing = ['error' => 'task_not_found'];
+        $this->request('GET', $path, 401);
+        self::assertSame([], $this->request('GET', $path, 200, headers: $member));
+        foreach ([$path, $unknown] as $unavailable) {
+            self::assertSame($missing, $this->request('GET', $unavailable, 404, headers: $outsider));
+            self::assertSame($missing, $this->request('POST', $unavailable, 404, ['text' => 'Недоступно'], $outsider));
+        }
+
+        $ownerSession = ['HTTP_X_CSRF_TOKEN' => $this->signIn($ownerLogin)];
+        $this->request('POST', $path, 403, ['text' => 'Без CSRF']);
+        $this->request('POST', $path, 409, ['text' => 'Другая сессия'],
+            $ownerSession + ['HTTP_X_STASIS_ACCOUNT_ID' => (string) $memberId]);
+        $this->request('POST', $path, 422, ['text' => 'Подмена', 'source' => 'ai'], $ownerSession);
+        foreach ([
+            ['text' => " \n\t"], ['text' => "\u{00a0}"], ['text' => 'Подмена', 'source' => 'web'],
+            ['text' => 'Неизвестный источник', 'source' => 'other'], ['text' => 'Null', 'source' => null],
+            ['text' => 'Подмена автора', 'authorId' => $memberId],
+        ] as $invalid) {
+            $this->request('POST', $path, 422, $invalid, $owner);
+        }
+        self::assertSame([], $this->request('GET', $path, 200, headers: $owner));
+
+        $web = $this->request('POST', $path, 201, ['text' => 'Реплика с доски'], $ownerSession);
+        $api = $this->request('POST', $path, 201, ['text' => 'Проверка ссылки из клиента'], $owner);
+        $ai = $this->request('POST', $path, 201, ['text' => "Агент проверил\nперенос строки", 'source' => 'ai'], $owner);
+        $reply = $this->request('POST', $path, 201, ['text' => 'Ответ участника', 'source' => 'api'], $member);
+        self::assertSame(['web', 'api', 'ai', 'api'], array_column([$web, $api, $ai, $reply], 'source'));
+        foreach ([$web, $api, $ai] as $comment) {
+            self::assertSame(['id' => $ownerId, 'login' => $ownerLogin], $comment['author']);
+            self::assertGreaterThan(time() - 120, (new \DateTimeImmutable($comment['createdAt']))->getTimestamp());
+        }
+        self::assertSame(['id' => $memberId, 'login' => $memberLogin], $reply['author']);
+        self::assertSame("Агент проверил\nперенос строки", $ai['text']);
+        self::assertSame([$web, $api, $ai, $reply], $this->request('GET', $path, 200, headers: $member));
+
+        $this->connection->update('task_comment', ['created_at' => $web['createdAt']], ['task_id' => $task]);
+        $ids = array_column([$web, $api, $ai, $reply], 'id');
+        self::assertSame($ids, array_column($this->request('GET', $path, 200), 'id'));
+        $memberSession = ['HTTP_X_CSRF_TOKEN' => $this->signIn($memberLogin)];
+        self::assertSame($ids, array_column($this->request('GET', $path, 200), 'id'));
+        $this->request('DELETE', $source.'/members/'.$memberId, 200, headers: $owner);
+        foreach ([$member, $memberSession] as $headers) {
+            self::assertSame($missing, $this->request('GET', $path, 404, headers: $headers));
+            self::assertSame($missing, $this->request('POST', $path, 404, ['text' => 'После отзыва'], $headers));
+        }
+        self::assertSame($ids, array_column($this->request('GET', $path, 200, headers: $owner), 'id'));
+    }
+
     public function testProjectAccessMatrixAndRevocationForExistingSessionAndToken(): void
     {
         [$ownerId, $ownerLogin, $ownerToken] = $this->createAccount();

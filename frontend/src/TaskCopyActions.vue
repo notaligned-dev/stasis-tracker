@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { ref } from 'vue'
 
-const props = defineProps<{ taskId: number }>()
+const props = defineProps<{ taskId: number; compact?: boolean }>()
 const feedback = ref('')
 const manualCopy = ref('')
 
@@ -32,7 +32,7 @@ function selectText(event: FocusEvent) {
 </script>
 
 <template>
-  <div class="task-copy-actions">
+  <div class="task-copy-actions" :class="{ compact }">
     <button class="button" type="button" @click="copyLink">Скопировать ссылку</button>
     <button class="button" type="button" @click="copyAgentCommand">Скопировать для ИИ</button>
     <p v-show="feedback" class="copy-feedback" role="status">{{ feedback }}</p>
@@ -59,8 +59,12 @@ function selectText(event: FocusEvent) {
 }
 
 @media (max-width: 28rem) {
-  .task-copy-actions > .button {
+  .task-copy-actions:not(.compact) > .button {
     flex-basis: 100%;
+  }
+
+  .compact > .button {
+    min-height: 2.25rem;
   }
 }
 </style>

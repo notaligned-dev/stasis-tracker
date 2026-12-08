@@ -1054,6 +1054,115 @@ test('сохранение из старой вкладки отклоняетс
 })
 
 // Keep the restart scenario last because Compose assigns a new port to the test stand.
+test('общее обсуждение связывает CLI, обе доски и отдельную страницу', async ({ browser, page }) => {
+  const source = cli<Project>('projects:create', 'Доска обсуждения', '--code=CA')
+  const target = cli<Project>('projects:create', 'Вторая доска обсуждения', '--code=CB')
+  const sourceColumn = cli<ProjectBoard>('projects:board', source.id).sections[0]
+  const targetColumn = cli<ProjectBoard>('projects:board', target.id).sections[1]
+  const task = cli<BoardTask>('tasks:create', source.id, sourceColumn.id, 'Общая проверка обсуждения')
+  cli('tasks:place', source.id, task.id, target.id, targetColumn.id)
+  const member = cli<ProjectMember>('projects:members:add', source.id, 'board-member')
+  const memberCli = cliClient(process.env.STASIS_E2E_MEMBER_TOKEN)
+
+  await signIn(page, 'board-owner', '/tasks/' + task.id)
+  await expect(page.getByText('Комментариев пока нет.')).toBeVisible()
+  expect(memberCli<unknown[]>('tasks:comments', task.id)).toEqual([])
+  memberCli('tasks:comment', task.id, 'Проверка от участника через API')
+  cli('tasks:comment', task.id, 'Агент сверил постоянную ссылку', '--source=ai')
+
+  const narrow = await browser.newContext({ viewport: { width: 390, height: 844 }, colorScheme: 'light', baseURL: process.env.STASIS_E2E_URL })
+  try {
+    const mobile = await narrow.newPage()
+    await signIn(mobile, 'board-owner', '/tasks/' + task.id)
+    await expect(mobile.getByText('API', { exact: true })).toBeVisible()
+    await expect(mobile.getByText('ИИ', { exact: true })).toBeVisible()
+    await expect(mobile.getByRole('complementary')).toHaveCount(0)
+    const field = mobile.getByRole('textbox', { name: 'Комментарий' })
+    const reply = 'На узком экране повторю шаг после обновления страницы и проверю, что длинное описание переносится целиком.'
+    await field.fill(reply)
+    const endpoint = '**/api/tasks/' + task.id + '/comments'
+    await mobile.route(endpoint, route => route.request().method() === 'POST'
+      ? route.fulfill({ status: 503 }) : route.continue())
+    await mobile.getByRole('button', { name: 'Отправить' }).click()
+    await expect(mobile.getByRole('alert')).toContainText('Не удалось отправить')
+    await expect(field).toHaveValue(reply)
+    await mobile.unroute(endpoint)
+    await mobile.getByRole('button', { name: 'Отправить' }).click()
+    await expect(mobile.getByText(reply, { exact: true })).toBeVisible()
+    await expect(field).toHaveValue('')
+    expect(await mobile.evaluate(() => document.documentElement.scrollWidth)).toBe(390)
+
+    for (const project of [source, target]) {
+      await page.goto('/projects/' + project.id + '/board')
+      await page.getByRole('button', { name: task.name, exact: true }).click()
+      const panel = page.getByRole('complementary', { name: task.name })
+      await panel.getByRole('tab', { name: 'Комментарии' }).click()
+      await expect(panel.getByText('API', { exact: true })).toBeVisible()
+      await expect(panel.getByText('ИИ', { exact: true })).toBeVisible()
+      await expect(panel.getByText(reply, { exact: true })).toBeVisible()
+      await expect(panel.getByRole('button', { name: 'Скопировать ссылку', exact: true })).toBeVisible()
+    }
+    const saved = memberCli<{ source: string; text: string }[]>('tasks:comments', task.id)
+    expect(saved.map(comment => comment.source)).toEqual(['api', 'ai', 'web'])
+    expect(saved[2].text).toBe(reply)
+
+    memberCli('tasks:comment', task.id, 'ДлиннаяСтрока'.repeat(90))
+    await mobile.goto('/projects/' + source.id + '/board')
+    await mobile.getByRole('button', { name: task.name, exact: true }).click()
+    const lowerPanel = mobile.getByRole('complementary', { name: task.name })
+    await lowerPanel.getByRole('tab', { name: 'Комментарии' }).click()
+    await expect(lowerPanel.locator('ol li')).toHaveCount(4)
+    const scroll = lowerPanel.locator('.comment-list')
+    const submit = lowerPanel.getByRole('button', { name: 'Отправить' })
+    await expect(submit).toBeInViewport()
+    const submitBefore = await submit.boundingBox()
+    const scrolled = await scroll.evaluate(element => {
+      element.scrollTop = element.scrollHeight
+      return { top: element.scrollTop, width: element.scrollWidth, viewport: element.clientWidth }
+    })
+    expect(scrolled.top).toBeGreaterThan(0)
+    expect(scrolled.width).toBeLessThanOrEqual(scrolled.viewport)
+    expect(await submit.boundingBox()).toEqual(submitBefore)
+
+    const participant = await browser.newContext({ baseURL: process.env.STASIS_E2E_URL })
+    try {
+      const memberPage = await participant.newPage()
+      await signIn(memberPage, 'board-member', '/tasks/' + task.id)
+      await expect(memberPage.getByText(reply, { exact: true })).toBeVisible()
+      await memberPage.goto('/projects/' + source.id + '/board')
+      await memberPage.getByRole('button', { name: task.name, exact: true }).click()
+      const memberPanel = memberPage.getByRole('complementary', { name: task.name })
+      const commentsTab = memberPanel.getByRole('tab', { name: 'Комментарии' })
+      const descriptionTab = memberPanel.getByRole('tab', { name: 'Описание' })
+      await commentsTab.click()
+      await expect(memberPanel.getByText(reply, { exact: true })).toBeVisible()
+      const memberDraft = memberPanel.getByRole('textbox', { name: 'Комментарий' })
+      await memberDraft.fill('Черновик участника')
+      await descriptionTab.click()
+      const fresh = 'Реплика из CLI, пока открыто описание'
+      cli('tasks:comment', task.id, fresh)
+      await commentsTab.click()
+      await expect(memberPanel.getByText(fresh, { exact: true })).toBeVisible()
+      await expect(memberDraft).toHaveValue('Черновик участника')
+
+      await descriptionTab.click()
+      cli('projects:members:remove', source.id, member.id)
+      await commentsTab.click()
+      await expect(memberPanel.getByRole('alert')).toHaveText('Обсуждение недоступно.')
+      await expect(memberPanel.locator('ol li')).toHaveCount(0)
+      await expect(memberPanel.getByRole('button', { name: 'Отправить' })).toBeDisabled()
+      await memberPage.goto('/tasks/' + task.id)
+      await expect(memberPage.getByText('Задача недоступна.', { exact: true })).toBeVisible()
+      expect(() => memberCli('tasks:comments', task.id)).toThrow('404')
+      expect(() => memberCli('tasks:comment', task.id, 'После отзыва доступа')).toThrow('404')
+    } finally {
+      await participant.close()
+    }
+  } finally {
+    await narrow.close()
+  }
+})
+
 test('два пользователя видят общую задачу и порядок обоих размещений после перезапуска', async ({ browser, page }) => {
   test.setTimeout(180_000)
   const ownerLogin = 'board-owner'
