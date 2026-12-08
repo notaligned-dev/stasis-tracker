@@ -25,6 +25,8 @@ function board(source: BoardTask[], target: BoardTask[] = []) {
 it('keeps unsaved text per task when the user switches cards in the open pane', async () => {
   vi.stubGlobal('fetch', vi.fn(async (url: string) => {
     if (url === '/api/auth/me') return Response.json({ id: 7 })
+    if (url === '/api/projects') return Response.json([project])
+    if (url === '/api/project-sections') return Response.json([])
     if (url === '/api/projects/42') return Response.json(project)
     if (url === '/api/projects/42/board') return Response.json(board([first, second]))
     if (url === '/api/projects/42/tasks/11') return Response.json(first)
@@ -57,6 +59,8 @@ it.each([true, false])('renders the server order after a move attempt (saved: %s
   const actual = saved ? board([moved, { ...first, position: 1 }]) : board([moved], [{ ...first, sectionId: 22 }])
   let resolveWrite!: (response: Response) => void
   const fetch = vi.fn(async (url: string, options?: RequestInit) => {
+    if (url === '/api/projects') return Response.json([project])
+    if (url === '/api/project-sections') return Response.json([])
     if (url === '/api/projects/42') return Response.json(project)
     if (url === '/api/projects/42/board') return Response.json(original)
     if (url === '/api/auth/csrf') return Response.json({ projects: 'project-token' })
@@ -85,6 +89,8 @@ it.each([true, false])('renders the server order after a move attempt (saved: %s
     body: JSON.stringify({ sectionId: 21, beforeTaskId: 11 }),
   })
   vi.stubGlobal('fetch', vi.fn(async (url: string) => {
+    if (url === '/api/projects') return Response.json([project])
+    if (url === '/api/project-sections') return Response.json([])
     if (url === '/api/projects/42') return Response.json(project)
     if (url === '/api/projects/42/board') return Response.json(actual)
     throw new Error('Unexpected request to ' + url)

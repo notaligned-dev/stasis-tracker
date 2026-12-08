@@ -1,0 +1,13 @@
+import type { Project, ProjectSection } from './projectApi'
+
+export type ProjectGroup = { id: number; name: string; ownerId?: number; projects: Project[] }
+
+export function groupProjects(projects: Project[], sections: ProjectSection[]): ProjectGroup[] {
+  const groups = new Map<number, ProjectGroup>(sections.map(section => [section.id, { ...section, projects: [] }]))
+  const ungrouped: ProjectGroup = { id: 0, name: 'Без раздела', projects: [] }
+  for (const project of projects) {
+    const group = project.projectSectionId === undefined ? ungrouped : groups.get(project.projectSectionId) ?? ungrouped
+    group.projects.push(project)
+  }
+  return ungrouped.projects.length > 0 ? [...groups.values(), ungrouped] : [...groups.values()]
+}

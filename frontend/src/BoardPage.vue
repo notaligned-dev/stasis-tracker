@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, nextTick, onMounted, ref } from 'vue'
 import BoardEditor from './BoardEditor.vue'
+import ProjectSidebar from './ProjectSidebar.vue'
 import TaskCard from './TaskCard.vue'
 import TaskPanel from './TaskPanel.vue'
 import TaskMoveForm from './TaskMoveForm.vue'
@@ -387,7 +388,11 @@ onMounted(load)
 </script>
 
 <template>
-  <div class="board-layout" :class="{ 'with-task-panel': activeTask && !loadError }">
+  <div class="board-layout" :class="{
+    'with-project-sidebar': project && !loadError,
+    'with-task-panel': activeTask && !loadError,
+  }">
+    <ProjectSidebar v-if="project && !loadError" :project-id="project.id" @unauthenticated="emit('unauthenticated')" />
     <section class="board" aria-label="Доска проекта" @keydown.esc="inlineEditing && cancelInline()">
       <div class="board-toolbar">
         <a class="back-link" :href="'/projects/' + projectId">
@@ -509,6 +514,7 @@ onMounted(load)
 
 <style scoped>
 .board-layout {
+  --task-panel-width: clamp(22rem, 30vw, 27rem);
   display: grid;
   flex: 1;
   grid-template-columns: minmax(0, 1fr);
@@ -518,7 +524,27 @@ onMounted(load)
 }
 
 .with-task-panel {
-  grid-template-columns: minmax(0, 1fr) clamp(22rem, 30vw, 27rem);
+  grid-template-columns: minmax(0, 1fr) var(--task-panel-width);
+}
+
+@media (width > 64rem) {
+  .with-project-sidebar {
+    grid-template-columns: 14rem minmax(0, 1fr);
+  }
+
+  .with-project-sidebar.with-task-panel {
+    grid-template-columns: 14rem minmax(0, 1fr) var(--task-panel-width);
+  }
+}
+
+@media (max-width: 64rem) {
+  .with-project-sidebar {
+    grid-template-rows: auto minmax(0, 1fr);
+  }
+
+  .board-layout > .project-sidebar {
+    grid-column: 1 / -1;
+  }
 }
 
 .board {
@@ -675,6 +701,10 @@ onMounted(load)
   .with-task-panel {
     grid-template-columns: minmax(0, 1fr);
     grid-template-rows: minmax(0, 1fr) minmax(0, 1.1fr);
+  }
+
+  .with-project-sidebar.with-task-panel {
+    grid-template-rows: auto minmax(0, 1fr) minmax(0, 1.1fr);
   }
 }
 </style>

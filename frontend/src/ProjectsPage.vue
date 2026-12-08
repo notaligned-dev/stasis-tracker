@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, onMounted, ref } from 'vue'
 import ProjectMembers from './ProjectMembers.vue'
+import { groupProjects } from './projectGroups'
 import {
   createProjectSection, getProject, getProjectMembers, listProjectSections, listProjects, ProjectRequestError, saveProject,
   type Project, type ProjectChanges, type ProjectMember, type ProjectSection,
@@ -53,23 +54,8 @@ const sectionNameLength = computed(() => Array.from(sectionName.value.trim()).le
 const canCreateSection = computed(() => !creatingSection.value
   && sectionNameLength.value > 0 && sectionNameLength.value <= nameLimit)
 const ownSections = computed(() => sections.value.filter(({ ownerId }) => ownerId === props.userId))
-const groups = computed(() => {
-  const groups = new Map<number | undefined, Project[]>()
-  const visibleSectionIds = new Set(sections.value.map(({ id }) => id))
-  for (const item of projects.value) {
-    const id = item.projectSectionId !== undefined && visibleSectionIds.has(item.projectSectionId)
-      ? item.projectSectionId : undefined
-    const items = groups.get(id) ?? []
-    items.push(item)
-    groups.set(id, items)
-  }
-  const result = sections.value
-    .map(({ id, name, ownerId }) => ({ id, name, ownerId, projects: groups.get(id) ?? [] }))
-    .filter((group) => group.projects.length > 0 || group.ownerId === props.userId)
-  const ungrouped = groups.get(undefined)
-  if (ungrouped) result.push({ id: 0, name: 'Без раздела', ownerId: props.userId, projects: ungrouped })
-  return result
-})
+const groups = computed(() => groupProjects(projects.value, sections.value)
+  .filter(group => group.projects.length > 0 || group.ownerId === props.userId))
 
 function fillForm(value?: Project) {
   name.value = value?.name ?? ''

@@ -161,6 +161,199 @@ test('разделы проектов и ключи общей задачи со
   expect(cli<BoardTask>('tasks:show', target.id, task.id)).toEqual(targetTask)
 })
 
+test('сайдбар группирует проекты и открывает выбранную доску одним переходом', async ({ page }) => {
+  const section = cli<ProjectSection>('project-sections:create', 'Навигация — рабочие проекты')
+  cli<ProjectSection>('project-sections:create', 'Навигация — пустой раздел')
+  const source = cli<Project>('projects:create', 'Навигация A', '--project-section=' + section.id)
+  const target = cli<Project>('projects:create', 'Навигация B', '--project-section=' + section.id)
+  const ungrouped = cli<Project>('projects:create', 'Навигация без раздела')
+  const targetColumn = cli<ProjectBoard>('projects:board', target.id).sections[0]
+  cli('tasks:create', target.id, targetColumn.id, 'Карточка на второй доске')
+
+  await page.setViewportSize({ width: 1440, height: 900 })
+  await signIn(page, 'board-owner', '/projects/' + source.id + '/board')
+  const nav = page.getByRole('navigation', { name: 'Проекты' })
+  const group = nav.getByRole('group', { name: section.name })
+  const current = nav.locator('[aria-current="page"]')
+  await expect(group.getByRole('link', { name: source.name, exact: true })).toBeVisible()
+  await expect(current).toHaveText(source.name)
+  await expect(nav.getByRole('group', { name: 'Навигация — пустой раздел' })).toHaveCount(0)
+
+  const approvedThemes = {
+    dark: { text: 'rgb(232, 240, 240)', selected: 'rgb(35, 61, 67)', accent: 'rgb(120, 200, 207)' },
+    light: { text: 'rgb(34, 41, 55)', selected: 'rgb(239, 237, 251)', accent: 'rgb(81, 70, 170)' },
+  } as const
+  const destination = group.getByRole('link', { name: target.name, exact: true })
+  const ungroupedGroup = nav.getByRole('group', { name: 'Без раздела' })
+  const ungroupedLink = ungroupedGroup.getByRole('link', { name: ungrouped.name, exact: true })
+  const toggle = page.getByRole('button', { name: 'Проекты', exact: true })
+
+  for (const viewport of [{ width: 1440, height: 900 }, { width: 390, height: 844 }]) {
+    await page.setViewportSize(viewport)
+    if (viewport.width === 390) await toggle.click()
+    for (const colorScheme of ['dark', 'light'] as const) {
+      await page.emulateMedia({ colorScheme })
+      const palette = approvedThemes[colorScheme]
+      for (const link of [destination, ungroupedLink]) {
+        await link.scrollIntoViewIfNeeded()
+        const actual = await link.evaluate(element => {
+          const heading = element.closest('[role="group"]')!.querySelector('h3')!
+          const textBounds = (label: Element) => {
+            const text = [...label.childNodes].find(node => node.nodeType === Node.TEXT_NODE && node.textContent?.trim())
+            if (!text) throw new Error('Sidebar label has no text node')
+            const range = document.createRange()
+            range.selectNodeContents(text)
+            return range.getBoundingClientRect()
+          }
+          const headingText = textBounds(heading)
+          const projectText = textBounds(element)
+          const hitBox = element.getBoundingClientRect()
+          const headingStyle = getComputedStyle(heading)
+          const projectStyle = getComputedStyle(element)
+          const navBox = element.closest('nav')!.getBoundingClientRect()
+          const hit = document.elementFromPoint(hitBox.left + 4, hitBox.top + hitBox.height / 2)
+          return {
+            heading: [headingStyle.fontSize, headingStyle.fontWeight, headingStyle.color],
+            project: [projectStyle.fontSize, projectStyle.fontWeight, projectStyle.color],
+            textIndent: projectText.left - headingText.left,
+            rowIndent: hitBox.left - headingText.left,
+            fullText: projectText.left >= hitBox.left && projectText.right <= hitBox.right
+              && projectText.top >= hitBox.top && projectText.bottom <= hitBox.bottom,
+            usableRow: hitBox.height >= 38 && hit?.closest('a') === element,
+            outlineClearance: Math.min(hitBox.left - navBox.left, navBox.right - hitBox.right),
+          }
+        })
+        expect(actual, viewport.width + ' px / ' + colorScheme + ' / ' + await link.innerText()).toMatchObject({
+          heading: ['18px', '700', palette.text],
+          project: ['15px', '400', palette.text],
+          textIndent: 24,
+          rowIndent: 12,
+          fullText: true,
+          usableRow: true,
+        })
+        expect(actual.outlineClearance).toBeGreaterThanOrEqual(4)
+      }
+      await expect(current).toHaveCSS('background-color', palette.selected)
+      await expect(current).toHaveCSS('font-weight', '600')
+      expect(await current.evaluate(link => {
+        const marker = getComputedStyle(link, '::before')
+        return [marker.width, marker.backgroundColor]
+      })).toEqual(['3px', palette.accent])
+
+      await page.keyboard.press('Tab')
+      await destination.focus()
+      await expect(destination).toBeFocused()
+      await expect(destination).toHaveCSS('outline-style', 'solid')
+      await expect(destination).toHaveCSS('outline-width', '2px')
+      await expect(destination).toHaveCSS('outline-color', palette.accent)
+    }
+  }
+
+  await page.setViewportSize({ width: 1440, height: 900 })
+  await destination.click()
+  await expect(page).toHaveURL('/projects/' + target.id + '/board')
+  await expect(page.getByRole('heading', { name: target.name, level: 2 })).toBeVisible()
+  const card = page.getByRole('article').filter({ hasText: 'Карточка на второй доске' })
+  await expect(card).toBeVisible()
+  await expect(current).toHaveText(target.name)
+  await page.reload()
+  await expect(current).toHaveText(target.name)
+
+  await nav.getByRole('group', { name: 'Без раздела' }).getByRole('link', { name: ungrouped.name, exact: true }).click()
+  await expect(page).toHaveURL('/projects/' + ungrouped.id + '/board')
+  await expect(current).toHaveText(ungrouped.name)
+})
+
+test('на ширине 390 px проекты доступны с клавиатуры, после перехода работает меню задачи', async ({ page }) => {
+  const source = cli<Project>('projects:create', 'Мобильная навигация A')
+  const target = cli<Project>('projects:create', 'Мобильная навигация B')
+  const [todo, doing] = cli<ProjectBoard>('projects:board', target.id).sections
+  const task = cli<BoardTask>('tasks:create', target.id, todo.id, 'Карточка мобильной проверки')
+
+  await page.setViewportSize({ width: 390, height: 844 })
+  await signIn(page, 'board-owner', '/projects/' + source.id + '/board')
+  const toggle = page.getByRole('button', { name: 'Проекты', exact: true })
+  const nav = page.getByRole('navigation', { name: 'Проекты' })
+  const nextProject = nav.getByRole('link', { name: target.name, exact: true })
+  await expect(toggle).toHaveAttribute('aria-expanded', 'false')
+  await expect(nav).toBeHidden()
+
+  await toggle.focus()
+  await page.keyboard.press('Enter')
+  await expect(toggle).toHaveAttribute('aria-expanded', 'true')
+  await expect(nav).toBeVisible()
+  await nextProject.focus()
+  await page.keyboard.press('Escape')
+  await expect(nav).toBeHidden()
+  await expect(toggle).toHaveAttribute('aria-expanded', 'false')
+  await expect(toggle).toBeFocused()
+
+  await toggle.click()
+  await expect(nextProject).toBeVisible()
+  await toggle.click()
+  await expect(nav).toBeHidden()
+  await expect(toggle).toBeFocused()
+
+  await page.keyboard.press('Space')
+  for (let index = 0; index < await nav.getByRole('link').count(); index++) {
+    await page.keyboard.press('Tab')
+    if (await nextProject.evaluate(link => link === document.activeElement)) break
+  }
+  await expect(nextProject).toBeFocused()
+  await page.keyboard.press('Enter')
+  await expect(page).toHaveURL('/projects/' + target.id + '/board')
+  await expect(toggle).toHaveAttribute('aria-expanded', 'false')
+  await expect(nav).toBeHidden()
+  await expect(page.getByRole('heading', { name: target.name, level: 2 })).toBeVisible()
+
+  const card = page.getByRole('article').filter({ hasText: task.name })
+  await selectCardAction(card, 'Переместить')
+  const moveForm = page.getByRole('form', { name: 'Перемещение задачи' })
+  await moveForm.getByLabel('Колонка').selectOption(String(doing.id))
+  await moveForm.getByRole('button', { name: 'Переместить', exact: true }).click()
+  const movedCard = page.getByRole('region', { name: doing.name, exact: true })
+    .getByRole('article').filter({ hasText: task.name })
+  await movedCard.getByRole('heading', { level: 4 }).getByRole('button').click()
+  await expect(page.getByRole('complementary').getByRole('heading', { name: task.name })).toBeVisible()
+
+  await page.reload()
+  await expect(movedCard).toBeVisible()
+  await toggle.click()
+  await expect(nav.locator('[aria-current="page"]')).toHaveText(target.name)
+})
+
+test('после отзыва участия сайдбар скрывает закрытый проект и его раздел', async ({ page }) => {
+  const section = cli<ProjectSection>('project-sections:create', 'Раздел для проверки отзыва в сайдбаре')
+  const source = cli<Project>('projects:create', 'Сайдбар — доступная доска')
+  const target = cli<Project>('projects:create', 'Сайдбар — доска с отзываемым доступом', '--project-section=' + section.id)
+  const member = cli<ProjectMember>('projects:members:add', source.id, 'board-member')
+  cli('projects:members:add', target.id, 'board-member')
+
+  try {
+    await page.setViewportSize({ width: 1440, height: 900 })
+    await signIn(page, 'board-member', '/projects/' + source.id + '/board')
+    const nav = page.getByRole('navigation', { name: 'Проекты' })
+    const group = nav.getByRole('group', { name: section.name })
+    const targetLink = nav.getByRole('link', { name: target.name, exact: true })
+    await expect(group.getByRole('link', { name: target.name, exact: true })).toBeVisible()
+
+    cli('projects:members:remove', target.id, member.id)
+    await page.reload()
+    await expect(nav.locator('[aria-current="page"]')).toHaveText(source.name)
+    await expect(targetLink).toHaveCount(0)
+    await expect(group).toHaveCount(0)
+
+    await page.goto('/projects/' + target.id + '/board')
+    await expect(page.getByRole('alert')).toHaveText('Проект недоступен.')
+    const response = await page.request.get('/api/projects/' + target.id + '/board')
+    expect(response.status()).toBe(404)
+    expect(await response.json()).toEqual({ error: 'project_not_found' })
+  } finally {
+    cli('projects:members:remove', target.id, member.id)
+    cli('projects:members:remove', source.id, member.id)
+  }
+})
+
 test('владелец создаёт длинную задачу на узком экране, открывает, правит и сверяет позицию с CLI', async ({ page }) => {
   const projectName = 'Сквозной путь задачи'
   cli<Project>('projects:create', projectName)
