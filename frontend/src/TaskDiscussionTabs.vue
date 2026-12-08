@@ -1,49 +1,62 @@
 <script setup lang="ts">
-import { nextTick, ref, useId } from 'vue'
+import { computed, nextTick, ref, useId } from 'vue'
 import TaskComments from './TaskComments.vue'
+import TaskHistory from './TaskHistory.vue'
 
-defineProps<{ taskId: number; accountId: number }>()
+const props = defineProps<{ taskId: number; accountId: number; inPanel?: boolean; historyRevision?: number }>()
 const emit = defineEmits<{ unauthenticated: [] }>()
 const id = useId()
-const viewingComments = ref(false)
-const mountedComments = ref(false)
-const descriptionTab = ref<HTMLButtonElement>()
-const commentsTab = ref<HTMLButtonElement>()
+const labels = { description: 'Описание', comments: 'Комментарии', history: 'История' }
+type Tab = keyof typeof labels
+const tabs = computed<Tab[]>(() => props.inPanel ? ['description', 'comments', 'history'] : ['comments', 'history'])
+const activeTab = ref<Tab>(props.inPanel ? 'description' : 'comments')
+const mountedComments = ref(!props.inPanel)
+const tabList = ref<HTMLElement>()
 
-function select(comments: boolean) {
-  viewingComments.value = comments
-  if (comments) mountedComments.value = true
+function select(tab: Tab) {
+  activeTab.value = tab
+  if (tab === 'comments') mountedComments.value = true
 }
 
 async function onTabKey(event: KeyboardEvent) {
-  const keys = ['ArrowLeft', 'ArrowRight', 'Home', 'End']
-  if (!keys.includes(event.key)) return
+  const available = tabs.value
+  const index = available.indexOf(activeTab.value)
+  let target: Tab | undefined
+  switch (event.key) {
+    case 'Home': target = available[0]; break
+    case 'End': target = available.at(-1); break
+    case 'ArrowLeft': target = available[(index - 1 + available.length) % available.length]; break
+    case 'ArrowRight': target = available[(index + 1) % available.length]; break
+    default: return
+  }
+  if (!target) return
+
   event.preventDefault()
-  const showComments = event.key === 'End' || (event.key !== 'Home' && !viewingComments.value)
-  select(showComments)
+  select(target)
   await nextTick()
-  const selectedTab = showComments ? commentsTab.value : descriptionTab.value
-  selectedTab?.focus()
+  tabList.value?.querySelector<HTMLButtonElement>('[aria-selected="true"]')?.focus()
 }
 </script>
 
 <template>
-  <div class="task-discussion">
-    <div class="task-tabs" role="tablist" aria-label="Разделы задачи" @keydown="onTabKey">
-      <button ref="descriptionTab" :id="id + '-description'" type="button" role="tab"
-        :aria-selected="!viewingComments" :aria-controls="id + '-description-panel'"
-        :tabindex="viewingComments ? -1 : 0" @click="select(false)">Описание</button>
-      <button ref="commentsTab" :id="id + '-comments'" type="button" role="tab" data-task-comments-tab
-        :aria-selected="viewingComments" :aria-controls="id + '-comments-panel'"
-        :tabindex="viewingComments ? 0 : -1" @click="select(true)">Комментарии</button>
+  <div class="task-discussion" :class="{ 'in-panel': inPanel }">
+    <div ref="tabList" class="task-tabs" role="tablist" aria-label="Разделы задачи" @keydown="onTabKey">
+      <button v-for="tab in tabs" :id="id + '-' + tab" :key="tab" type="button" role="tab" :data-task-tab="tab"
+        :aria-selected="activeTab === tab" :aria-controls="id + '-' + tab + '-panel'"
+        :tabindex="activeTab === tab ? 0 : -1" @click="select(tab)">{{ labels[tab] }}</button>
     </div>
-    <div v-show="!viewingComments" :id="id + '-description-panel'" class="task-description-tab" role="tabpanel"
-      :aria-labelledby="id + '-description'">
+    <div v-if="inPanel" v-show="activeTab === 'description'" :id="id + '-description-panel'"
+      class="task-description-tab" role="tabpanel" :aria-labelledby="id + '-description'">
       <slot />
     </div>
-    <div v-show="viewingComments" :id="id + '-comments-panel'" class="task-comments-tab" role="tabpanel"
+    <div v-show="activeTab === 'comments'" :id="id + '-comments-panel'" class="task-comments-tab" role="tabpanel"
       :aria-labelledby="id + '-comments'">
-      <TaskComments v-if="mountedComments" :task-id="taskId" :account-id="accountId" :active="viewingComments" in-panel
+      <TaskComments v-if="mountedComments" :task-id="taskId" :account-id="accountId" :active="activeTab === 'comments'" :in-panel="inPanel"
+        @unauthenticated="emit('unauthenticated')" />
+    </div>
+    <div v-show="activeTab === 'history'" :id="id + '-history-panel'" class="task-history-tab" role="tabpanel"
+      :aria-labelledby="id + '-history'" tabindex="0">
+      <TaskHistory v-if="activeTab === 'history'" :key="taskId + '-' + accountId" :task-id="taskId" :revision="historyRevision"
         @unauthenticated="emit('unauthenticated')" />
     </div>
   </div>
@@ -51,16 +64,20 @@ async function onTabKey(event: KeyboardEvent) {
 
 <style scoped>
 .task-discussion {
-  display: grid;
-  grid-template-rows: auto minmax(0, 1fr);
   min-height: 0;
   min-width: 0;
+}
+
+.task-discussion.in-panel {
+  display: grid;
+  grid-template-rows: auto minmax(0, 1fr);
   padding: 0 var(--panel-gutter) 0.55rem;
 }
 
 .task-tabs {
   display: flex;
-  gap: 1.35rem;
+  flex-wrap: wrap;
+  gap: 0 clamp(0.65rem, 3.2vw, 1.35rem);
   border-bottom: 1px solid var(--color-border);
 }
 
@@ -81,9 +98,10 @@ async function onTabKey(event: KeyboardEvent) {
   color: var(--color-accent);
 }
 
-.task-description-tab {
+.task-description-tab, .task-discussion.in-panel .task-history-tab {
   overflow: auto;
   overscroll-behavior: contain;
+  scrollbar-color: var(--color-scrollbar) transparent;
 }
 
 .task-comments-tab {

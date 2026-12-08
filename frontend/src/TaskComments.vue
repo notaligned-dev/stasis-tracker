@@ -102,7 +102,6 @@ onBeforeUnmount(() => {
 
 <template>
   <section class="task-comments" :class="{ 'in-panel': inPanel }" :aria-label="inPanel ? undefined : 'Комментарии'">
-    <h3 v-if="!inPanel">Комментарии</h3>
     <div ref="list" class="comment-list" :tabindex="inPanel && comments.length ? 0 : undefined">
       <p v-if="loading" class="comment-state" role="status">Загружаем комментарии…</p>
       <template v-else-if="loadError">
@@ -136,14 +135,7 @@ onBeforeUnmount(() => {
 
 <style scoped>
 .task-comments {
-  padding-top: 0.85rem;
-  border-top: 1px solid var(--color-border);
   min-width: 0;
-}
-
-h3 {
-  margin: 0 0 0.75rem;
-  font-size: 1.05rem;
 }
 
 .in-panel {

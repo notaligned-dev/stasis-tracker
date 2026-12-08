@@ -20,6 +20,23 @@ export type TaskComment = {
   text: string
   source: 'web' | 'api' | 'ai'
 }
+export type TaskHistoryValues = {
+  name?: string
+  description?: string
+  sectionId?: number
+  sectionName?: string | null
+  position?: number
+  index?: number
+}
+export type TaskHistoryEvent = {
+  operation: 'created' | 'updated' | 'moved' | 'placement_added' | 'placement_removed'
+  author: { id: number; login: string | null }
+  createdAt: string
+  project: { id: number; name: string } | null
+  oldValues: TaskHistoryValues | null
+  newValues: TaskHistoryValues | null
+}
+export type TaskHistoryPage = { events: TaskHistoryEvent[]; nextCursor: string | null }
 export type BoardSection = { id: number; name: string; tasks: BoardTask[] }
 export type ProjectBoard = { projectId: number; sections: BoardSection[] }
 
@@ -98,6 +115,11 @@ export function getTaskById(taskId: string, signal: AbortSignal): Promise<TaskDe
 
 export function listTaskComments(taskId: number, signal: AbortSignal): Promise<TaskComment[]> {
   return fetch('/api/tasks/' + taskId + '/comments', { cache: 'no-store', signal }).then(json<TaskComment[]>)
+}
+
+export function listTaskHistory(taskId: number, signal: AbortSignal, cursor?: string): Promise<TaskHistoryPage> {
+  const page = cursor ? '?cursor=' + encodeURIComponent(cursor) : ''
+  return fetch('/api/tasks/' + taskId + '/history' + page, { cache: 'no-store', signal }).then(json<TaskHistoryPage>)
 }
 
 export function addTaskComment(taskId: number, text: string, accountId: number): Promise<TaskComment> {

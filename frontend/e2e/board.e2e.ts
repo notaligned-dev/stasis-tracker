@@ -1,7 +1,7 @@
 import { spawnSync } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
 import { expect, test, type Locator, type Page } from '@playwright/test'
-import type { BoardTask, Project, ProjectBoard, ProjectMember, ProjectSection } from '../src/projectApi'
+import type { BoardSection, BoardTask, Project, ProjectBoard, ProjectMember, ProjectSection } from '../src/projectApi'
 
 const stasis = fileURLToPath(new URL('../../cli/stasis', import.meta.url))
 const repository = fileURLToPath(new URL('../..', import.meta.url))
@@ -1283,6 +1283,107 @@ test('общее обсуждение связывает CLI, обе доски 
       await participant.close()
     }
   } finally {
+    await narrow.close()
+  }
+})
+
+
+test('история показывает правку и перенос на обеих досках и ограничивает видимость проектов', async ({ browser, page }) => {
+  const first = cli<Project>('projects:create', 'Проверка общей истории')
+  const second = cli<Project>('projects:create', 'Закрытая доска истории')
+  const [firstColumn] = cli<ProjectBoard>('projects:board', first.id).sections
+  const [before, after] = cli<ProjectBoard>('projects:board', second.id).sections
+  const neighbor = cli<BoardTask>('tasks:create', second.id, after.id, 'Соседняя карточка')
+  const original = 'Согласовать общий сценарий'
+  const updated = 'Проверить постоянную ссылку и сопоставить результаты с обеих досок'
+  const task = cli<BoardTask>('tasks:create', first.id, firstColumn.id, original)
+  cli('tasks:place', first.id, task.id, second.id, before.id)
+  cli('projects:members:add', first.id, 'board-member')
+
+  const firstBoard = '/projects/' + first.id + '/board'
+  const secondBoard = '/projects/' + second.id + '/board'
+  const permalink = '/tasks/' + task.id
+  const tab = (view: Page) => view.getByRole('tab', { name: 'История' })
+  const history = (view: Page) => view.getByRole('tabpanel', { name: 'История' })
+  const card = (view: Page, name: string) => view.getByRole('article').filter({ has: view.getByRole('heading', { name, exact: true }) })
+
+  await page.setViewportSize({ width: 1440, height: 900 })
+  await page.emulateMedia({ colorScheme: 'dark' })
+  await signIn(page, 'board-owner', firstBoard)
+  const editor = await openTaskEditor(page, card(page, original))
+  await editor.getByRole('textbox', { name: 'Название задачи' }).fill(updated)
+  await editor.getByRole('button', { name: 'Сохранить задачу' }).click()
+  await expect(page.getByRole('button', { name: updated, exact: true })).toBeVisible()
+
+  await page.goto(secondBoard)
+  await selectCardAction(card(page, updated), 'Переместить')
+  const move = page.getByRole('form', { name: 'Перемещение задачи' })
+  await move.getByLabel('Колонка').selectOption(String(after.id))
+  await move.getByRole('button', { name: 'Переместить', exact: true }).click()
+  await expect(page.getByText('Задача перемещена.', { exact: true })).toBeVisible()
+
+  await page.getByRole('button', { name: updated, exact: true }).click()
+  await tab(page).click()
+  const liveRows = history(page).getByRole('listitem')
+  await expect(liveRows).toHaveCount(4)
+  const sharedCard = card(page, updated)
+  await sharedCard.dragTo(card(page, neighbor.name), {
+    sourcePosition: { x: 5, y: 5 }, targetPosition: { x: 5, y: 5 }, steps: 12,
+  })
+  await expect(liveRows).toHaveCount(5)
+  await expect(liveRows.first()).toContainText('Изменение порядка в колонке')
+  await expect(liveRows.first()).toContainText('2-е место')
+  await expect(liveRows.first()).toContainText('1-е место')
+
+  async function checkOwnerTimeline(view: Page) {
+    await tab(view).click()
+    const rows = history(view).getByRole('listitem')
+    await expect(rows).toHaveCount(5)
+    await expect(rows.nth(1)).toContainText('Перемещение задачи')
+    await expect(rows.nth(1)).toContainText(second.name)
+    await expect(rows.nth(1)).toContainText(before.name)
+    await expect(rows.nth(1)).toContainText(after.name)
+    await expect(rows.nth(1)).toContainText('1-е место')
+    await expect(rows.nth(2)).toContainText('Изменение названия')
+    await expect(rows.nth(2)).toContainText(original)
+    await expect(rows.nth(2)).toContainText(updated)
+    await expect(rows.nth(2)).toContainText('board-owner')
+    await expect(rows.nth(2).locator('time')).toHaveAttribute('datetime', /^\d{4}-\d{2}-\d{2}T/)
+  }
+
+  for (const board of [secondBoard, firstBoard]) {
+    await page.goto(board)
+    await page.getByRole('button', { name: updated, exact: true }).click()
+    await checkOwnerTimeline(page)
+  }
+
+  const narrow = await browser.newContext({
+    viewport: { width: 390, height: 844 }, colorScheme: 'light', baseURL: process.env.STASIS_E2E_URL,
+  })
+  const member = await browser.newContext({ baseURL: process.env.STASIS_E2E_URL })
+  try {
+    const mobile = await narrow.newPage()
+    await signIn(mobile, 'board-owner', permalink)
+    await checkOwnerTimeline(mobile)
+    expect(await mobile.evaluate(() => document.documentElement.scrollWidth)).toBe(390)
+    await mobile.goto(firstBoard)
+    await mobile.getByRole('button', { name: updated, exact: true }).click()
+    await checkOwnerTimeline(mobile)
+    const panel = mobile.getByRole('complementary', { name: updated })
+    const bounds = (await panel.boundingBox())!
+    expect(bounds.width).toBe(390)
+    expect(bounds.y).toBeGreaterThan(300)
+    await expect(panel.getByRole('button', { name: 'Скопировать ссылку', exact: true })).toBeInViewport()
+
+    const restricted = await member.newPage()
+    await signIn(restricted, 'board-member', permalink)
+    await tab(restricted).click()
+    await expect(history(restricted).getByRole('listitem')).toHaveCount(2)
+    await expect(history(restricted)).toContainText(updated)
+    await expect(history(restricted)).not.toContainText(second.name)
+    await expect(history(restricted)).not.toContainText('Перемещение задачи')
+  } finally {
+    await member.close()
     await narrow.close()
   }
 })

@@ -131,7 +131,7 @@ it('keeps a comment draft on send failure and renders the web, API and AI source
   const wrapper = mount(BoardPage, { props: { projectId: '42', userId: 7 }, attachTo: document.body })
   await flushPromises()
   await wrapper.get('#task-title-11').trigger('click')
-  await wrapper.get('[role="tab"][aria-selected="false"]').trigger('click')
+  await wrapper.get('[data-task-tab="comments"]').trigger('click')
   await flushPromises()
   const rows = wrapper.findAll('ol li')
   expect(rows).toHaveLength(3)
@@ -286,4 +286,78 @@ it('ignores a late response from a hidden tab or another task', async () => {
   await flushPromises()
   expect(view.rows()).toEqual(['Вторая задача'])
   expect(view.field().element.value).toBe('')
+})
+
+function historyEdit(name: string) {
+  return {
+    operation: 'updated',
+    author: { id: 7, login: 'Автор задачи' },
+    createdAt: '2026-12-02T10:24:00.123456+00:00',
+    project: null,
+    oldValues: { name: 'Прежнее название' },
+    newValues: { name },
+  }
+}
+
+it('opens history with the keyboard and ignores late history after a task switch', async () => {
+  const calls: { url: string; signal?: AbortSignal | null; resolve: (response: Response) => void }[] = []
+  const view = mountDiscussion((url, options) => new Promise(resolve => {
+    calls.push({ url, signal: options?.signal, resolve })
+  }))
+  const historyTab = () => view.wrapper.get('[role="tab"][data-task-tab="history"]')
+  await flushPromises()
+  await view.openTask(first.id)
+  await view.wrapper.get('[role="tab"][aria-selected="true"]').trigger('keydown', { key: 'End' })
+  await flushPromises()
+  expect(historyTab().attributes('aria-selected')).toBe('true')
+  expect(historyTab().element).toBe(document.activeElement)
+  expect(calls[0].url).toBe('/api/tasks/' + first.id + '/history')
+
+  await view.openTask(second.id)
+  await historyTab().trigger('click')
+  await flushPromises()
+  expect(calls[0].signal?.aborted).toBe(true)
+  expect(calls[1].url).toBe('/api/tasks/' + second.id + '/history')
+  calls[1].resolve(Response.json({ events: [historyEdit('Запись второй задачи')], nextCursor: null }))
+  calls[0].resolve(Response.json({ events: [historyEdit('Устаревшая запись')], nextCursor: null }))
+  await flushPromises()
+  expect(view.wrapper.text()).toContain('Запись второй задачи')
+  expect(view.wrapper.text()).not.toContain('Устаревшая запись')
+})
+
+it('preserves visible history while retrying the next page, then reloads on tab reentry', async () => {
+  let firstReads = 0
+  let nextReads = 0
+  const path = '/api/tasks/' + first.id + '/history'
+  const view = mountDiscussion((url) => {
+    if (url === path) {
+      return ++firstReads === 1 ? Response.json({ events: [historyEdit('Последняя правка')], nextCursor: 'next/page' })
+        : Response.json({ events: [], nextCursor: null })
+    }
+    expect(url).toBe(path + '?cursor=next%2Fpage')
+    return ++nextReads === 1 ? Response.json({}, { status: 503 })
+      : Response.json({ events: [historyEdit('Более ранняя правка')], nextCursor: null })
+  })
+  const history = () => view.wrapper.get('[data-task-tab="history"]').trigger('click')
+  const rows = () => view.wrapper.findAll('.history-event')
+  await flushPromises()
+  await view.openTask(first.id)
+  await history()
+  await flushPromises()
+  await view.wrapper.get('.history-more').trigger('click')
+  await flushPromises()
+  expect(rows()).toHaveLength(1)
+  expect(view.wrapper.get('[role="alert"]').text()).toContain('более ранние события')
+  await view.wrapper.get('.history-more').trigger('click')
+  await flushPromises()
+  expect(rows()).toHaveLength(2)
+  expect(rows()[0].text()).toContain('Последняя правка')
+  expect(rows()[1].text()).toContain('Более ранняя правка')
+  expect(rows()[1].element).toBe(document.activeElement)
+  expect(view.wrapper.find('.history-more').exists()).toBe(false)
+  await view.description()
+  await history()
+  await flushPromises()
+  expect(rows()).toHaveLength(0)
+  expect(view.wrapper.text()).toContain('Изменений пока нет')
 })

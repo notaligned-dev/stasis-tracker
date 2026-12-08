@@ -2,7 +2,7 @@
 import { onBeforeUnmount, onMounted, ref } from 'vue'
 import { getTaskById, ProjectRequestError, type TaskDetails } from './projectApi'
 import TaskCopyActions from './TaskCopyActions.vue'
-import TaskComments from './TaskComments.vue'
+import TaskDiscussionTabs from './TaskDiscussionTabs.vue'
 
 const props = defineProps<{ taskId: string; accountId: number }>()
 const emit = defineEmits<{ unauthenticated: [] }>()
@@ -44,7 +44,7 @@ onBeforeUnmount(() => controller.abort())
       <footer>
         <TaskCopyActions :task-id="task.id" />
       </footer>
-      <TaskComments class="page-comments" :task-id="task.id" :account-id="accountId" @unauthenticated="emit('unauthenticated')" />
+      <TaskDiscussionTabs class="page-discussion" :task-id="task.id" :account-id="accountId" @unauthenticated="emit('unauthenticated')" />
     </template>
     <p v-else-if="missing" class="message task-state" role="alert">Задача недоступна.</p>
     <template v-else>
@@ -94,7 +94,7 @@ onBeforeUnmount(() => controller.abort())
   border-top: 1px solid var(--color-border);
 }
 
-.page-comments {
+.page-discussion {
   margin-top: 1.4rem;
 }
 
@@ -111,7 +111,7 @@ onBeforeUnmount(() => controller.abort())
     margin-top: 1rem;
   }
 
-  .task-page footer, .page-comments {
+  .task-page footer, .page-discussion {
     margin-top: 1rem;
   }
 }

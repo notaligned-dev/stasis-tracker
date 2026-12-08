@@ -1,7 +1,7 @@
 services:
   frontend:
     ports: !override
-      - "127.0.0.1:8094:80"
+      - "127.0.0.1:${STASIS_HISTORY_PORT:-8094}:80"
 
 networks:
   default:

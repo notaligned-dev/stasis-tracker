@@ -852,6 +852,119 @@ final class ProjectTest extends WebTestCase
         self::assertSame(['name' => 'Accepted', 'description' => 'Keep me'], $written[2]['new_values']);
     }
 
+    public function testVisibleTaskHistoryUsesCurrentProjectAccessAndNames(): void
+    {
+        [$ownerId, $ownerLogin, $ownerToken] = $this->createAccount();
+        [$memberId, $memberLogin, $memberToken] = $this->createAccount();
+        $owner = ['HTTP_AUTHORIZATION' => 'Bearer '.$ownerToken];
+        $member = ['HTTP_AUTHORIZATION' => 'Bearer '.$memberToken];
+        $outsider = ['HTTP_AUTHORIZATION' => 'Bearer '.$this->createAccount()[2]];
+        $first = $this->createProjectForBoard($owner);
+        $second = $this->createProjectForBoard($owner);
+        $firstProject = $this->request('PATCH', $first, 200, ['name' => 'Stasis Tracker'], $owner);
+        $hiddenProject = $this->request('PATCH', $second, 200, ['name' => 'Закрытый проект'], $owner);
+        [$left, $right] = $this->request('GET', $first.'/board', 200, headers: $owner)['sections'];
+        $hidden = $this->request('GET', $second.'/board', 200, headers: $owner)['sections'][0];
+        $original = 'Согласовать общий сценарий сверки постоянной ссылки на обеих досках';
+        $task = $this->createBoardTask($first, $left['id'], $original, $owner);
+        $this->createBoardTask($first, $left['id'], 'Соседняя задача', $owner);
+        $source = $first.'/tasks/'.$task;
+        $target = $second.'/tasks/'.$task;
+        $path = '/api/tasks/'.$task.'/history';
+        self::assertSame(['error' => 'unauthenticated'], $this->request('GET', $path, 401));
+
+        $this->request('POST', $first.'/members', 200, ['login' => $memberLogin], $owner);
+        $this->request('POST', $source.'/placements', 201, [
+            'targetProjectId' => $hiddenProject['id'], 'sectionId' => $hidden['id'],
+        ], $owner);
+        $this->request('PATCH', $source.'/placement', 200, ['sectionId' => $left['id']], $owner);
+        $csrf = ['HTTP_X_CSRF_TOKEN' => $this->signIn($memberLogin)];
+        $description = "Проверить положение карточки.\n".str_repeat('Сверить итог на обеих досках. ', 40);
+        $this->request('PATCH', $source, 200, ['name' => 'Согласовать общий сценарий', 'description' => $description], $csrf);
+        $this->request('PATCH', $source.'/placement', 200, ['sectionId' => $right['id']], $owner);
+        $this->request('DELETE', $target.'/placement', 200, headers: $owner);
+
+        $ownerPage = $this->request('GET', $path, 200, headers: $owner);
+        $memberPage = $this->request('GET', $path, 200, headers: $member);
+        self::assertSame($memberPage, $this->request('GET', $path, 200));
+        self::assertNull($ownerPage['nextCursor']);
+        self::assertNull($memberPage['nextCursor']);
+        $events = $memberPage['events'];
+        self::assertSame(['placement_removed', 'moved', 'updated', 'moved', 'placement_added', 'created'], array_column($ownerPage['events'], 'operation'));
+        self::assertSame(['moved', 'updated', 'moved', 'created'], array_column($events, 'operation'));
+        self::assertSame(['id' => $hiddenProject['id'], 'name' => 'Закрытый проект'], $ownerPage['events'][0]['project']);
+        self::assertSame(['id' => $firstProject['id'], 'name' => 'Stasis Tracker'], $events[0]['project']);
+        self::assertSame(['id' => $ownerId, 'login' => $ownerLogin], $events[0]['author']);
+        self::assertSame(['id' => $memberId, 'login' => $memberLogin], $events[1]['author']);
+        self::assertMatchesRegularExpression('/\A\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{6}\+00:00\z/', $events[0]['createdAt']);
+        self::assertSame($left['name'], $events[0]['oldValues']['sectionName']);
+        self::assertSame($right['name'], $events[0]['newValues']['sectionName']);
+        self::assertNull($events[1]['project']);
+        self::assertEquals(['name' => $original, 'description' => ''], $events[1]['oldValues']);
+        self::assertEquals(['name' => 'Согласовать общий сценарий', 'description' => $description], $events[1]['newValues']);
+        self::assertSame($left['id'], $events[2]['oldValues']['sectionId']);
+        self::assertSame($left['id'], $events[2]['newValues']['sectionId']);
+        self::assertSame(0, $events[2]['oldValues']['index']);
+        self::assertSame(1, $events[2]['newValues']['index']);
+        self::assertSame(0, $events[2]['oldValues']['position']);
+        self::assertSame(1, $events[2]['newValues']['position']);
+        self::assertArrayNotHasKey('id', $events[0]);
+
+        $this->request('PATCH', $first, 200, ['name' => 'Stasis Tracker QA'], $owner);
+        $this->request('PATCH', $first.'/sections/'.$left['id'], 200, ['name' => 'Готово к проверке'], $owner);
+        $renamed = $this->request('GET', $path, 200)['events'];
+        self::assertSame('Stasis Tracker QA', $renamed[0]['project']['name']);
+        self::assertSame('Готово к проверке', $renamed[0]['oldValues']['sectionName']);
+
+        $empty = $this->createBoardTask($first, $right['id'], 'Задача до журнала', $owner);
+        $this->connection->delete('task_history', ['task_id' => $empty]);
+        self::assertSame(['events' => [], 'nextCursor' => null], $this->request('GET', '/api/tasks/'.$empty.'/history', 200));
+        $missing = ['error' => 'task_not_found'];
+        self::assertSame($missing, $this->request('GET', $path.'?cursor[]=invalid', 404, headers: $outsider));
+        self::assertSame($missing, $this->request('GET', '/api/tasks/2147483648/history', 404, headers: $owner));
+        self::assertSame($missing, $this->request('GET', '/api/tasks/2147483647/history', 404, headers: $outsider));
+
+        $this->request('DELETE', $first.'/members/'.$memberId, 200, headers: $owner);
+        self::assertSame($missing, $this->request('GET', $path, 404, headers: $member));
+        self::assertSame($missing, $this->request('GET', $path, 404));
+    }
+
+    public function testVisibleTaskHistoryPaginatesOnlyVisibleEventsWithStableTies(): void
+    {
+        $owner = ['HTTP_AUTHORIZATION' => 'Bearer '.$this->createAccount()[2]];
+        [, $memberLogin, $memberToken] = $this->createAccount();
+        $member = ['HTTP_AUTHORIZATION' => 'Bearer '.$memberToken];
+        $first = $this->createProjectForBoard($owner);
+        $second = $this->createProjectForBoard($owner);
+        $this->request('POST', $first.'/members', 200, ['login' => $memberLogin], $owner);
+        $visible = $this->request('GET', $first.'/board', 200, headers: $owner)['sections'][0]['id'];
+        $hiddenColumns = $this->request('GET', $second.'/board', 200, headers: $owner)['sections'];
+        $task = $this->createBoardTask($first, $visible, 'Initial', $owner);
+        $source = $first.'/tasks/'.$task;
+        $path = '/api/tasks/'.$task.'/history';
+        $this->request('POST', $source.'/placements', 201, [
+            'targetProjectId' => (int) basename($second), 'sectionId' => $hiddenColumns[0]['id'],
+        ], $owner);
+        for ($i = 1; $i <= 21; ++$i) {
+            $this->request('PATCH', $source, 200, ['name' => 'Edit '.$i], $owner);
+            $this->request('PATCH', $second.'/tasks/'.$task.'/placement', 200, ['sectionId' => $hiddenColumns[$i % 2]['id']], $owner);
+        }
+        $this->connection->update('task_history', ['created_at' => '2026-12-01T10:00:00.654321+00:00'], ['task_id' => $task]);
+
+        $firstPage = $this->request('GET', $path, 200, headers: $member);
+        self::assertSame(array_map(fn ($i) => 'Edit '.$i, range(21, 2)), array_map(fn ($event) => $event['newValues']['name'], $firstPage['events']));
+        self::assertStringEndsWith('-3', $firstPage['nextCursor'], 'Only visible rows contribute to the tie rank.');
+        $cursorPath = $path.'?cursor='.rawurlencode($firstPage['nextCursor']);
+        $this->request('PATCH', $source, 200, ['name' => 'New after first page'], $owner);
+        $secondPage = $this->request('GET', $cursorPath, 200, headers: $member);
+        self::assertSame(['Edit 1', 'Initial'], array_map(fn ($event) => $event['newValues']['name'], $secondPage['events']));
+        self::assertNull($secondPage['nextCursor']);
+        self::assertSame(['error' => 'invalid_cursor'], $this->request('GET', $cursorPath, 400, headers: $owner));
+        $malformedCursor = 'x'.$firstPage['nextCursor'];
+        self::assertSame(['error' => 'invalid_cursor'], $this->request('GET', $path.'?cursor='.$malformedCursor, 400, headers: $member));
+        self::assertSame(['error' => 'invalid_cursor'], $this->request('GET', $path.'?cursor[]=invalid', 400, headers: $member));
+    }
+
     private function taskHistory(int $taskId): array
     {
         $events = $this->connection->fetchAllAssociative(

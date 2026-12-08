@@ -34,11 +34,13 @@ if ([1, 2] !== [$first, $second]) {
     throw new RuntimeException('Expected fresh project IDs 1 and 2.');
 }
 
-foreach ([$first, $second] as $project) {
+$visibleHistory = 'first' === getenv('STASIS_DEMO_MEMBER_SCOPE');
+$memberProjects = $visibleHistory ? [$first] : [$first, $second];
+foreach ($memberProjects as $project) {
     demoRequest('POST', "/projects/$project/members", $token, ['login' => 'history-member']);
 }
 $columns = array_column(demoRequest('GET', "/projects/$first/board", $token)['sections'], 'id');
-$other = demoRequest('GET', "/projects/$second/board", $token)['sections'][1]['id'];
+$otherColumns = demoRequest('GET', "/projects/$second/board", $token)['sections'];
 foreach (['Исследование', 'Сценарии', 'Прототип', 'Ревью', 'Проверка', 'Выпуск', 'Наблюдение'] as $name) {
     $columns[] = demoRequest('POST', "/projects/$first/sections", $token, ['name' => $name])['id'];
 }
@@ -59,8 +61,16 @@ if (13 !== $shared) {
     throw new RuntimeException('Expected shared task 13.');
 }
 demoRequest('POST', "/projects/$first/tasks/$shared/placements", $token, [
-    'targetProjectId' => $second, 'sectionId' => $other,
+    'targetProjectId' => $second, 'sectionId' => $otherColumns[1]['id'],
 ]);
+if ($visibleHistory) {
+    demoRequest('PATCH', "/projects/$first/tasks/$shared", $token, [
+        'name' => 'Согласовать сценарий проверки постоянной ссылки на обеих досках',
+    ]);
+    demoRequest('PATCH', "/projects/$second/tasks/$shared/placement", $token, [
+        'sectionId' => $otherColumns[2]['id'],
+    ]);
+}
 demoRequest('POST', "/tasks/$shared/comments", $token, ['text' => 'Это обсуждение видно с обеих досок.']);
 
 echo "Seeded projects 1 and 2, shared task 13 and 10 columns on project 1.\n";

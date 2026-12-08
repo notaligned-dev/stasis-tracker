@@ -36,6 +36,7 @@ const checkingEditor = ref(false)
 const inlineOrigin = ref('')
 const taskOrigin = ref('')
 const placementAttempt = ref(0)
+const historyRevision = ref(0)
 const pending = ref(false)
 const inlineError = ref('')
 const taskError = ref('')
@@ -306,6 +307,7 @@ async function moveCard(taskId: number, sectionId: number, beforeTaskId: number 
   notice.value = null
   try {
     await moveTask(props.projectId, taskId, sectionId, beforeTaskId)
+    if (taskAction.value?.kind === 'view-task' && taskAction.value.taskId === taskId) historyRevision.value++
     notice.value = { text: 'Задача перемещена.', role: 'status' }
   } catch (error) {
     const failure = error instanceof ProjectRequestError ? error : undefined
@@ -482,7 +484,8 @@ onMounted(load)
           title="Редактирование задачи" submit-label="Сохранить задачу" :initial="editorInitial" :draft="editorDraft" task pane
           :pending="pending" :error="taskError" @draft="updateDraft(activeTask.task.id, $event)"
           @submit="editTask(activeTask.task, $event)" @cancel="cancelTaskEdit(activeTask.task.id)" />
-        <TaskDiscussionTabs v-else :task-id="activeTask.task.id" :account-id="userId" @unauthenticated="emit('unauthenticated')">
+        <TaskDiscussionTabs v-else in-panel :task-id="activeTask.task.id" :account-id="userId" :history-revision="historyRevision"
+          @unauthenticated="emit('unauthenticated')">
           <p v-if="activeTask.task.description" class="full-description" tabindex="0">{{ activeTask.task.description }}</p>
           <p v-else class="empty-description">Описание пока не добавлено.</p>
           <p v-if="taskError" class="message" role="alert">{{ taskError }}</p>
@@ -707,8 +710,12 @@ onMounted(load)
     block-size: 52.38%;
   }
 
-  .board-task-panel:has(:deep([data-task-comments-tab][aria-selected="true"])) {
+  .board-task-panel:has(:deep([data-task-tab="comments"][aria-selected="true"])) {
     block-size: 66.83%;
+  }
+
+  .board-task-panel:has(:deep([data-task-tab="history"][aria-selected="true"])) {
+    block-size: 60%;
   }
 
   .task-edit-button {
