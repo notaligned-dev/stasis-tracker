@@ -9,7 +9,7 @@ const titleId = useId()
 
 onMounted(() => {
   const initialFocus = panel.value?.querySelector<HTMLElement>('[data-panel-focus]') ?? heading.value
-  initialFocus?.focus()
+  initialFocus?.focus({ preventScroll: true })
 })
 </script>
 

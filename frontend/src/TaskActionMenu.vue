@@ -120,7 +120,7 @@ onUnmounted(removeListeners)
 <style scoped>
 .menu-panel {
   position: fixed;
-  z-index: 1;
+  z-index: 2;
   display: grid;
   width: min(15rem, calc(100vw - 1rem));
   padding: 0.3rem;

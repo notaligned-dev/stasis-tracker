@@ -60,6 +60,129 @@ async function selectCardAction(card: Locator, name: string) {
   await card.getByRole('menuitem', { name, exact: true }).click()
 }
 
+test('панель сохраняет геометрию канбана и прокрутку в обеих осях', async ({ page }) => {
+  test.setTimeout(75_000)
+  const project = cli<Project>('projects:create', 'Панель поверх доски')
+  const [first] = cli<ProjectBoard>('projects:board', project.id).sections
+  cli('projects:sections:create', project.id, 'Проверка')
+  const middle = cli<BoardSection>('projects:sections:create', project.id, 'Ревью')
+  const last = cli<BoardSection>('projects:sections:create', project.id, 'Выпуск')
+  const desktopNeighbor = cli<BoardTask>('tasks:create', project.id, middle.id, 'Проверить сборку')
+  const origin = cli<BoardTask>('tasks:create', project.id, last.id, 'Согласовать сценарий',
+    '--description=Сверить сценарий с командой перед выпуском.')
+  const mobileNeighbor = cli<BoardTask>('tasks:create', project.id, last.id, 'Обновить инструкцию')
+  for (let index = 1; index <= 14; index++) {
+    cli('tasks:create', project.id, first.id, `Проверка ${index}`, '--description=Подробности проверки доски.')
+  }
+
+  await signIn(page, 'board-owner', `/projects/${project.id}/board`)
+  const board = page.getByRole('region', { name: 'Доска проекта' })
+  const title = (task: BoardTask) => page.getByRole('button', { name: task.name, exact: true })
+  const panel = page.getByRole('complementary')
+  const close = panel.getByRole('button', { name: 'Закрыть' })
+  const geometry = () => board.evaluate((element) => {
+    const rect = (node: Element) => {
+      const { x, y, width, height } = node.getBoundingClientRect()
+      return { x, y, width, height }
+    }
+    const columns = element.querySelector<HTMLElement>('.columns')!
+    return {
+      board: rect(element), columns: rect(columns),
+      columnRects: [...columns.children].map(rect),
+      scrollLeft: columns.scrollLeft, scrollTop: element.scrollTop,
+    }
+  })
+  const clickTitle = async (task: BoardTask) => {
+    const box = (await title(task).boundingBox())!
+    await page.mouse.click(box.x + 5, box.y + box.height / 2)
+  }
+
+  for (const width of [1440, 1025, 900, 737, 736, 390]) {
+    await test.step(`Ширина ${width} px`, async () => {
+      const mobile = width <= 736
+      const neighbor = mobile ? mobileNeighbor : desktopNeighbor
+      await page.setViewportSize({ width, height: 844 })
+      await expect(title(origin)).toBeVisible()
+      await title(origin).evaluate((element) => {
+        const columns = element.closest<HTMLElement>('.columns')!
+        const board = columns.closest<HTMLElement>('.board')!
+        columns.scrollLeft = columns.scrollWidth
+        board.scrollTop += element.getBoundingClientRect().top - board.getBoundingClientRect().top - 35
+      })
+      const before = await geometry()
+      expect(before.scrollLeft).toBeGreaterThan(0)
+      expect(before.scrollTop).toBeGreaterThan(0)
+
+      await clickTitle(origin)
+      await expect(panel.getByRole('heading', { name: origin.name })).toBeFocused()
+      expect(await geometry()).toEqual(before)
+      const bounds = (await panel.boundingBox())!
+      expect(bounds.x + bounds.width).toBeCloseTo(before.board.x + before.board.width, 0)
+      expect(bounds.y + bounds.height).toBeCloseTo(before.board.y + before.board.height, 0)
+      if (mobile) {
+        expect(bounds.width).toBe(before.board.width)
+        expect(bounds.y).toBeGreaterThan(before.board.y)
+      } else {
+        expect(bounds.height).toBe(before.board.height)
+        expect(bounds.x).toBeGreaterThan(before.board.x)
+      }
+
+      await panel.getByRole('tab', { name: 'Комментарии' }).click()
+      await expect(panel.getByRole('tab', { name: 'Комментарии' })).toHaveAttribute('aria-selected', 'true')
+      expect(await geometry()).toEqual(before)
+      await panel.getByRole('tab', { name: 'Описание' }).click()
+
+      await clickTitle(neighbor)
+      await expect(panel.getByRole('heading', { name: neighbor.name })).toBeFocused()
+      expect(await geometry()).toEqual(before)
+      await panel.getByRole('button', { name: 'Редактировать' }).click()
+      await expect(panel.getByLabel('Название задачи')).toBeFocused()
+      await panel.getByLabel('Описание задачи').fill('Локальный черновик проверки.')
+      await panel.getByRole('button', { name: 'Отмена' }).click()
+      await expect(panel.getByRole('button', { name: 'Редактировать' })).toBeFocused()
+      expect(await geometry()).toEqual(before)
+
+      if (width === 390) {
+        const projects = page.getByRole('button', { name: 'Проекты', exact: true })
+        await projects.click()
+        await expect(page.getByRole('navigation', { name: 'Проекты' })
+          .getByRole('link', { name: project.name, exact: true })
+          .and(page.locator('[aria-current="page"]'))).toBeVisible()
+        await expect(panel).toBeVisible()
+        await projects.click()
+        expect(await geometry()).toEqual(before)
+
+        const card = board.getByRole('article').filter({ has: title(neighbor) })
+        const actions = card.getByRole('button', { name: /Действия задачи/ })
+        await actions.click({ timeout: 5000 })
+        const move = card.getByRole('menuitem', { name: 'Переместить' })
+        await expect(move).toBeFocused()
+        await move.press('Escape')
+        await expect(actions).toBeFocused()
+        await expect(panel).toBeVisible()
+      }
+
+      // Scroll the exposed board until the origin is out of view, then restore focus without scrolling.
+      await page.mouse.move(before.columns.x + 30, before.board.y + 120)
+      await page.mouse.wheel(-120, 0)
+      await expect.poll(async () => (await geometry()).scrollLeft).toBeLessThan(before.scrollLeft)
+      await page.mouse.wheel(0, 420)
+      await expect.poll(async () => (await geometry()).scrollTop).toBeGreaterThan(before.scrollTop)
+      const scrolled = await geometry()
+      await close.press('Escape')
+      await expect(panel).toHaveCount(0)
+      await expect(title(neighbor)).toBeFocused()
+      expect(await geometry()).toEqual(scrolled)
+
+      await title(origin).click()
+      const reopened = await geometry()
+      await close.click()
+      await expect(title(origin)).toBeFocused()
+      expect(await geometry()).toEqual(reopened)
+    })
+  }
+})
+
 test('постоянная ссылка открывает отдельную задачу из обеих досок', async ({ browser, page, context }) => {
   const source = cli<Project>('projects:create', 'Доска постоянной ссылки', '--code=GL')
   const target = cli<Project>('projects:create', 'Вторая доска постоянной ссылки', '--code=GR')
@@ -560,10 +683,11 @@ test('черновики переживают переключение, закр
   test.setTimeout(75_000)
   const source = cli<Project>('projects:create', 'Проверка черновиков')
   const target = cli<Project>('projects:create', 'Второе размещение черновика')
-  const [todo] = cli<ProjectBoard>('projects:board', source.id).sections
+  const [todo, doing] = cli<ProjectBoard>('projects:board', source.id).sections
   const [sharedColumn] = cli<ProjectBoard>('projects:board', target.id).sections
   const first = cli<BoardTask>('tasks:create', source.id, todo.id, 'Задача A', '--description=Текст на сервере')
-  const second = cli<BoardTask>('tasks:create', source.id, todo.id, 'Задача B', '--description=Описание B')
+  // Put both titles above the overlay so the draft scenario can switch cards by click.
+  const second = cli<BoardTask>('tasks:create', source.id, doing.id, 'Задача B', '--description=Описание B')
   cli<BoardTask>('tasks:place', source.id, first.id, target.id, sharedColumn.id)
   const path = '/projects/' + source.id + '/board'
   const title = (task: BoardTask) => page.getByRole('button', { name: task.name, exact: true })

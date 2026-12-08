@@ -113,10 +113,10 @@ function openTask(action: TaskAction, origin: string) {
   taskAction.value = action
 }
 
-async function restoreFocus(id: string) {
+async function restoreFocus(id: string, options?: FocusOptions) {
   await nextTick()
   const target = document.getElementById(id) ?? document.getElementById('board-title')
-  target?.focus()
+  target?.focus(options)
 }
 
 function cancelInline() {
@@ -130,7 +130,7 @@ function closeTask() {
   if (pending.value) return
   taskAction.value = null
   resetTaskEditor()
-  void restoreFocus(taskOrigin.value)
+  void restoreFocus(taskOrigin.value, { preventScroll: true })
 }
 
 async function verifyEditorAccount() {
@@ -392,7 +392,6 @@ onMounted(load)
 <template>
   <div class="board-layout" :class="{
     'with-project-sidebar': project && !loadError,
-    'with-task-panel': activeTask && !loadError,
   }">
     <ProjectSidebar v-if="project && !loadError" :project-id="project.id" @unauthenticated="emit('unauthenticated')" />
     <section class="board" aria-label="Доска проекта" @keydown.esc="inlineEditing && cancelInline()">
@@ -473,7 +472,7 @@ onMounted(load)
 
       </template>
     </section>
-    <TaskPanel v-if="activeTask && taskAction && board && !loadError" id="task-panel"
+    <TaskPanel v-if="activeTask && taskAction && board && !loadError" id="task-panel" class="board-task-panel"
       :key="taskAction.kind + '-' + taskAction.taskId" :title="panelTitle" :task-name="activeTask.task.name"
       :task-reference="activeTask.task.key ?? 'ID ' + activeTask.task.id" :section="activeTask.section.name" :pending="pending"
       :editing="taskAction.kind === 'view-task' && !!editorInitial" :tabbed="taskAction.kind === 'view-task' && !editorInitial"
@@ -521,7 +520,7 @@ onMounted(load)
 }
 
 .board-layout {
-  --task-panel-width: clamp(22rem, 30vw, 27rem);
+  position: relative;
   display: grid;
   flex: 1;
   grid-template-columns: minmax(0, 1fr);
@@ -530,17 +529,19 @@ onMounted(load)
   min-height: 0;
 }
 
-.with-task-panel {
-  grid-template-columns: minmax(0, 1fr) var(--task-panel-width);
+.board-task-panel {
+  /* Use the board's grid area as the containing block, including below the collapsed sidebar. */
+  position: absolute;
+  grid-area: -2 / -2 / -1 / -1;
+  inset-block: 0;
+  inset-inline-end: 0;
+  inline-size: min(100%, clamp(22rem, 30vw, 27rem));
+  z-index: 1;
 }
 
 @media (width > 64rem) {
   .with-project-sidebar {
     grid-template-columns: 14rem minmax(0, 1fr);
-  }
-
-  .with-project-sidebar.with-task-panel {
-    grid-template-columns: 14rem minmax(0, 1fr) var(--task-panel-width);
   }
 }
 
@@ -700,54 +701,14 @@ onMounted(load)
 }
 
 @media (max-width: 46rem) {
-  .with-task-panel {
-    grid-template-columns: minmax(0, 1fr);
-    grid-template-rows: minmax(0, 1fr) minmax(0, 1.1fr);
+  .board-task-panel {
+    inset-block-start: auto;
+    inline-size: 100%;
+    block-size: 52.38%;
   }
 
-  .with-project-sidebar.with-task-panel {
-    grid-template-rows: auto minmax(0, 1fr) minmax(0, 1.1fr);
-  }
-
-  .with-task-panel:has(:deep([data-task-comments-tab][aria-selected="true"])) {
-    grid-template-rows: minmax(0, 0.67fr) minmax(0, 1.35fr);
-
-    .board {
-      padding-block: 0.5rem 0;
-    }
-
-    .board-toolbar {
-      min-block-size: 1.75rem;
-    }
-
-    .board-header {
-      margin-block: 0.35rem;
-      gap: 0.45rem;
-    }
-
-    .board-header > .button {
-      min-height: 2.125rem;
-    }
-
-    .column {
-      flex-basis: min(19.375rem, 88%);
-      gap: 0.35rem;
-      padding: 0.45rem;
-    }
-
-    .column-rename {
-      width: 1.75rem;
-      min-height: 1.75rem;
-    }
-
-    .column-add {
-      min-height: 1.75rem;
-      padding-block: 0.2rem;
-    }
-  }
-
-  .with-project-sidebar.with-task-panel:has(:deep([data-task-comments-tab][aria-selected="true"])) {
-    grid-template-rows: auto minmax(0, 0.67fr) minmax(0, 1.35fr);
+  .board-task-panel:has(:deep([data-task-comments-tab][aria-selected="true"])) {
+    block-size: 66.83%;
   }
 
   .task-edit-button {
