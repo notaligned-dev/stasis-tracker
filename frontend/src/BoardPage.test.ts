@@ -22,6 +22,80 @@ function board(source: BoardTask[], target: BoardTask[] = []) {
   ] }
 }
 
+it('lists the same tasks by numeric ID without rereading or reordering the board', async () => {
+  const task10 = { ...first, id: 10, key: 'ST-10' }
+  const task2 = { ...second, id: 2, key: 'ST-2' }
+  const task7 = { ...second, id: 7, name: 'Задача без ключа', sectionId: 22 }
+  const fetch = vi.fn(async (url: string) => {
+    if (url === '/api/projects') return Response.json([project])
+    if (url === '/api/project-sections') return Response.json([])
+    if (url === '/api/projects/42') return Response.json(project)
+    if (url === '/api/projects/42/board') return Response.json(board([task10, task2], [task7]))
+    throw new Error('Unexpected request to ' + url)
+  })
+  vi.stubGlobal('fetch', fetch)
+  const wrapper = mount(BoardPage, { props: { projectId: '42', userId: 7 } })
+  await flushPromises()
+  fetch.mockClear()
+
+  await wrapper.get('button[aria-controls="project-task-list"]').trigger('click')
+  const list = wrapper.get('#project-task-list')
+  expect(list.findAll('.task-list-key').map((cell) => cell.text())).toEqual(['ST-2', 'ID 7', 'ST-10'])
+  expect(list.findAll('.task-list-section').map((cell) => cell.text())).toEqual(['К работе', 'В работе', 'К работе'])
+  await wrapper.get('button[aria-controls="project-kanban"]').trigger('click')
+  expect(wrapper.findAll('#project-kanban .task-id').map((key) => key.text())).toEqual(['ST-10', 'ST-2', 'ID 7'])
+  expect(fetch).not.toHaveBeenCalled()
+})
+
+it('keeps task and column drafts while switching views and restores focus in the current view', async () => {
+  vi.stubGlobal('fetch', vi.fn(async (url: string) => {
+    if (url === '/api/auth/me') return Response.json({ id: 7 })
+    if (url === '/api/projects') return Response.json([project])
+    if (url === '/api/project-sections') return Response.json([])
+    if (url === '/api/projects/42') return Response.json(project)
+    if (url === '/api/projects/42/board') return Response.json(board([first]))
+    if (url === '/api/projects/42/tasks/11') return Response.json(first)
+    throw new Error('Unexpected request to ' + url)
+  }))
+  const wrapper = mount(BoardPage, { props: { projectId: '42', userId: 7 }, attachTo: document.body })
+  await flushPromises()
+  await wrapper.get('#add-section').trigger('click')
+  const columnName = wrapper.get<HTMLInputElement>('.new-section input')
+  await columnName.setValue('Черновик колонки')
+  const showList = wrapper.get<HTMLButtonElement>('button[aria-controls="project-task-list"]')
+  const showBoard = wrapper.get('button[aria-controls="project-kanban"]')
+
+  showList.element.focus()
+  await showList.trigger('click')
+  expect(document.activeElement).toBe(showList.element)
+  await showList.trigger('keydown', { key: 'Escape' })
+  await wrapper.get('#project-task-list .task-list-title').trigger('click')
+  await wrapper.get('.task-edit-button').trigger('click')
+  await flushPromises()
+  await wrapper.get('#task-panel input').setValue('Черновик задачи')
+
+  await showBoard.trigger('click')
+  expect(wrapper.get<HTMLInputElement>('#task-panel input').element.value).toBe('Черновик задачи')
+  expect(columnName.element.value).toBe('Черновик колонки')
+  await wrapper.get('#task-panel button[aria-label="Закрыть"]').trigger('click')
+  await flushPromises()
+  expect(document.activeElement?.id).toBe('task-title-11')
+})
+
+it('explains an empty project in list view', async () => {
+  vi.stubGlobal('fetch', vi.fn(async (url: string) => {
+    if (url === '/api/projects') return Response.json([project])
+    if (url === '/api/project-sections') return Response.json([])
+    if (url === '/api/projects/42') return Response.json(project)
+    if (url === '/api/projects/42/board') return Response.json(board([]))
+    throw new Error('Unexpected request to ' + url)
+  }))
+  const wrapper = mount(BoardPage, { props: { projectId: '42', userId: 7 } })
+  await flushPromises()
+  await wrapper.get('button[aria-controls="project-task-list"]').trigger('click')
+  expect(wrapper.get('#project-task-list').text()).toContain('В проекте пока нет задач.')
+})
+
 it('keeps unsaved text per task when the user switches cards in the open pane', async () => {
   vi.stubGlobal('fetch', vi.fn(async (url: string) => {
     if (url === '/api/auth/me') return Response.json({ id: 7 })

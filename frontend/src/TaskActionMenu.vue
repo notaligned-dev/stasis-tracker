@@ -1,11 +1,13 @@
 <script setup lang="ts">
 import { nextTick, onUnmounted, ref } from 'vue'
 
-type Action = 'move-task' | 'place-task' | 'remove-placement'
+export type TaskMenuAction = 'move-task' | 'place-task' | 'remove-placement'
 
-const props = defineProps<{ taskId: number; taskName: string; disabled: boolean }>()
-const emit = defineEmits<{ select: [action: Action] }>()
-const actions: { value: Action; label: string }[] = [
+const props = withDefaults(defineProps<{ taskId: number; taskName: string; disabled: boolean; idPrefix?: string }>(), {
+  idPrefix: 'task',
+})
+const emit = defineEmits<{ select: [action: TaskMenuAction] }>()
+const actions: { value: TaskMenuAction; label: string }[] = [
   { value: 'move-task', label: 'Переместить' },
   { value: 'place-task', label: 'Добавить в другой проект' },
   { value: 'remove-placement', label: 'Убрать с доски' },
@@ -89,7 +91,7 @@ function handleMenuKey(event: KeyboardEvent) {
   }
 }
 
-function select(action: Action) {
+function select(action: TaskMenuAction) {
   close()
   emit('select', action)
 }
@@ -99,9 +101,9 @@ onUnmounted(removeListeners)
 
 <template>
   <div ref="root" class="task-menu" @focusout="leaveMenu">
-    <button :id="'task-actions-' + taskId" ref="trigger" class="icon-button" type="button" :disabled="disabled"
+    <button :id="idPrefix + '-actions-' + taskId" ref="trigger" class="icon-button" type="button" :disabled="disabled"
       :aria-label="'Действия задачи «' + taskName + '»'" aria-haspopup="menu" :aria-expanded="open"
-      :aria-controls="open ? 'task-menu-' + taskId : undefined"
+      :aria-controls="open ? idPrefix + '-menu-' + taskId : undefined"
       @click="open ? close(true) : openMenu()" @keydown.down.prevent="openMenu()" @keydown.up.prevent="openMenu(true)">
       <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
         <circle cx="5" cy="12" r="1.6" />
@@ -109,8 +111,8 @@ onUnmounted(removeListeners)
         <circle cx="19" cy="12" r="1.6" />
       </svg>
     </button>
-    <div v-if="open" :id="'task-menu-' + taskId" ref="menu" class="menu-panel" role="menu"
-      :aria-labelledby="'task-actions-' + taskId" @keydown="handleMenuKey">
+    <div v-if="open" :id="idPrefix + '-menu-' + taskId" ref="menu" class="menu-panel" role="menu"
+      :aria-labelledby="idPrefix + '-actions-' + taskId" @keydown="handleMenuKey">
       <button v-for="action in actions" :key="action.value" type="button" role="menuitem" tabindex="-1"
         @click="select(action.value)">{{ action.label }}</button>
     </div>

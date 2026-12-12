@@ -1,12 +1,12 @@
 <script setup lang="ts">
 import { computed } from 'vue'
-import TaskActionMenu from './TaskActionMenu.vue'
+import TaskActionMenu, { type TaskMenuAction } from './TaskActionMenu.vue'
 import type { BoardTask } from './projectApi'
 
 const props = defineProps<{ task: BoardTask; disabled: boolean; selected: boolean }>()
 const emit = defineEmits<{
   open: []
-  action: [action: 'move-task' | 'place-task' | 'remove-placement']
+  action: [action: TaskMenuAction]
   dragstart: [event: DragEvent]
 }>()
 let pointerGesture: 'card' | 'menu' | 'drag' = 'card'

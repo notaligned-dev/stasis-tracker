@@ -3,6 +3,8 @@ import { computed, nextTick, onMounted, ref } from 'vue'
 import BoardEditor from './BoardEditor.vue'
 import ProjectSidebar from './ProjectSidebar.vue'
 import TaskCard from './TaskCard.vue'
+import TaskList from './TaskList.vue'
+import type { TaskMenuAction } from './TaskActionMenu.vue'
 import TaskPanel from './TaskPanel.vue'
 import TaskDiscussionTabs from './TaskDiscussionTabs.vue'
 import TaskCopyActions from './TaskCopyActions.vue'
@@ -17,12 +19,13 @@ import { getSession } from './sessionApi'
 
 type InlineEditing = { kind: 'new-section' }
   | { kind: 'rename-section' | 'new-task'; sectionId: number }
-type TaskAction = { kind: 'view-task' | 'move-task' | 'place-task' | 'remove-placement'; taskId: number }
+type TaskAction = { kind: 'view-task' | TaskMenuAction; taskId: number }
 
 const props = defineProps<{ projectId: string; userId: number }>()
 const emit = defineEmits<{ unauthenticated: []; 'session-changed': [] }>()
 const project = ref<Project | null>(null)
 const board = ref<ProjectBoard | null>(null)
+const view = ref<'board' | 'list'>('board')
 const canManage = computed(() => project.value?.ownerId === props.userId)
 const loading = ref(true)
 const unavailable = ref(false)
@@ -116,7 +119,13 @@ function openTask(action: TaskAction, origin: string) {
 
 async function restoreFocus(id: string, options?: FocusOptions) {
   await nextTick()
-  const target = document.getElementById(id) ?? document.getElementById('board-title')
+  let activeId = id
+  let fallbackId = 'board-title'
+  if (view.value === 'list') {
+    fallbackId = 'show-task-list'
+    activeId = id.startsWith('task-') ? 'list-' + id : fallbackId
+  }
+  const target = document.getElementById(activeId) ?? document.getElementById(fallbackId)
   target?.focus(options)
 }
 
@@ -396,7 +405,7 @@ onMounted(load)
     'with-project-sidebar': project && !loadError,
   }">
     <ProjectSidebar v-if="project && !loadError" :project-id="project.id" @unauthenticated="emit('unauthenticated')" />
-    <section class="board" aria-label="Доска проекта" @keydown.esc="inlineEditing && cancelInline()">
+    <section class="board" aria-label="Доска проекта" @keydown.esc="view === 'board' && inlineEditing && cancelInline()">
       <div class="board-toolbar">
         <a class="back-link" :href="'/projects/' + projectId">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true">
@@ -416,19 +425,38 @@ onMounted(load)
       <template v-else-if="board && project">
         <div class="board-header">
           <h2 id="board-title" class="page-title" tabindex="-1">{{ project.name }}</h2>
-          <button v-if="canManage" id="add-section" class="button" type="button" :disabled="pending || !!inlineEditing"
-            @click="beginInline({ kind: 'new-section' }, 'add-section')">
-            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true">
-              <path d="M12 5v14M5 12h14" />
-            </svg>
-            Добавить колонку
-          </button>
+          <div class="board-view-controls">
+            <div class="board-view-switch" role="group" aria-label="Представление проекта">
+              <button class="button" type="button" aria-controls="project-kanban"
+                :aria-pressed="view === 'board'" @click="view = 'board'">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" aria-hidden="true">
+                  <path d="M5 3v18m7-18v18m7-18v18" />
+                </svg>
+                Доска
+              </button>
+              <button id="show-task-list" class="button" type="button" aria-controls="project-task-list"
+                :aria-pressed="view === 'list'" @click="endDrag(); view = 'list'">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+                  <path d="M9 5h12M9 12h12M9 19h12M3 5h2M3 12h2M3 19h2" />
+                </svg>
+                Список
+              </button>
+            </div>
+            <button v-if="canManage && view === 'board'" id="add-section" class="button" type="button"
+              :disabled="pending || !!inlineEditing" @click="beginInline({ kind: 'new-section' }, 'add-section')">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true">
+                <path d="M12 5v14M5 12h14" />
+              </svg>
+              Добавить колонку
+            </button>
+          </div>
         </div>
-        <BoardEditor v-if="inlineEditing?.kind === 'new-section'" class="new-section"
+        <BoardEditor v-if="inlineEditing?.kind === 'new-section'" v-show="view === 'board'" class="new-section"
           title="Новая колонка" submit-label="Создать колонку"
           :pending="pending" :error="inlineError" @submit="addSection" @cancel="cancelInline" />
 
-        <div class="columns" role="region" aria-label="Колонки доски" tabindex="0" @dragleave="leaveColumns">
+        <div id="project-kanban" v-show="view === 'board'" class="columns" role="region"
+          aria-label="Колонки доски" tabindex="0" @dragleave="leaveColumns">
           <section v-for="section in board.sections" :key="section.id" class="column"
             :aria-labelledby="'section-' + section.id"
             @dragover="allowDrop($event, section.id, null)" @drop="dropCard($event, section.id, null)">
@@ -471,7 +499,11 @@ onMounted(load)
             </div>
           </section>
         </div>
-
+        <div id="project-task-list" v-show="view === 'list'">
+          <TaskList v-if="view === 'list'" :sections="board.sections" :selected-id="activeTask?.task.id"
+            :disabled="pending" @open="(taskId) => openTask({ kind: 'view-task', taskId }, 'task-title-' + taskId)"
+            @action="(kind, taskId) => openTask({ kind, taskId }, 'task-actions-' + taskId)" />
+        </div>
       </template>
     </section>
     <TaskPanel v-if="activeTask && taskAction && board && !loadError" id="task-panel" class="board-task-panel"
@@ -575,16 +607,44 @@ onMounted(load)
 }
 
 .board-header {
+  display: grid;
+  gap: 0.75rem;
+  margin-block: 0.65rem 1rem;
+}
+
+.board-view-controls {
   display: flex;
-  align-items: flex-start;
+  align-items: center;
   justify-content: space-between;
   flex-wrap: wrap;
-  gap: 0.75rem;
-  margin-block: 0.65rem 1.35rem;
+  gap: 0.5rem;
 }
 
 .board-header h2 {
   min-width: 0;
+}
+
+.board-view-switch {
+  display: inline-flex;
+  flex-wrap: wrap;
+  padding: 0.1875rem;
+  border: 1px solid var(--color-border);
+  border-radius: 0.55rem;
+  background: var(--color-surface);
+}
+
+.board-view-switch .button {
+  min-width: 5.85rem;
+  min-height: 2.25rem;
+  padding-inline: 0.6rem;
+  border: 0;
+  border-radius: 0.375rem;
+  color: var(--color-muted);
+}
+
+.board-view-switch .button[aria-pressed='true'] {
+  background: var(--color-selected);
+  color: var(--color-accent);
 }
 
 .board-notice {
@@ -704,6 +764,15 @@ onMounted(load)
 }
 
 @media (max-width: 46rem) {
+  .board-view-switch .button {
+    min-width: 5.25rem;
+    padding-inline: 0.45rem;
+  }
+
+  .board-view-controls > .button {
+    padding-inline: 0.5rem;
+  }
+
   .board-task-panel {
     inset-block-start: auto;
     inline-size: 100%;

@@ -60,6 +60,98 @@ async function selectCardAction(card: Locator, name: string) {
   await card.getByRole('menuitem', { name, exact: true }).click()
 }
 
+test('список сохраняет числовой порядок задач после перестановки, переименования и смены колонки', async ({ page }) => {
+  test.setTimeout(60_000)
+  const code = 'L' + Date.now().toString(36).slice(-7).toUpperCase()
+  const project = cli<Project>('projects:create', 'Проверка списка задач', '--code=' + code)
+  const [todo, doing] = cli<ProjectBoard>('projects:board', project.id).sections
+  const tasks: BoardTask[] = []
+  for (let index = 1; index <= 10; index++) {
+    const name = index === 3 ? 'Оченьдлинноеназваниебезпробелов'.repeat(6) : 'Задача списка ' + index
+    tasks.push(cli<BoardTask>('tasks:create', project.id, index % 2 ? doing.id : todo.id, name))
+  }
+  const second = tasks[1]
+  const tenth = tasks[9]
+  cli('tasks:move', project.id, tenth.id, todo.id, '--before=' + second.id)
+  const expectedKeys = tasks.map(({ key }) => key!)
+  const boardOrder = () => cli<ProjectBoard>('projects:board', project.id).sections.map(({ tasks }) => tasks.map(({ id }) => id))
+  const originalOrder = boardOrder()
+  expect(originalOrder[0].slice(0, 2)).toEqual([tenth.id, second.id])
+
+  await page.setViewportSize({ width: 1440, height: 900 })
+  await signIn(page, 'board-owner', `/projects/${project.id}/board`)
+  const showList = page.getByRole('button', { name: 'Список', exact: true })
+  const showBoard = page.getByRole('button', { name: 'Доска', exact: true })
+  const list = page.getByRole('table', { name: 'Задачи проекта' })
+  const entries = list.getByRole('rowgroup').getByRole('row')
+  const keys = () => entries.locator('.task-list-key')
+  const column = (id: number) => page.locator(`[aria-labelledby="section-${id}"]`)
+  const todoTitles = column(todo.id).locator('.task-card h4')
+
+  await showList.focus()
+  await page.keyboard.press('Enter')
+  await expect(showList).toBeFocused()
+  await expect(keys()).toHaveText(expectedKeys)
+  await showBoard.click()
+  await expect(todoTitles).toHaveText([tenth, second, tasks[3], tasks[5], tasks[7]].map(({ name }) => name))
+  expect(boardOrder()).toEqual(originalOrder)
+
+  // Change the kanban order using its existing move action.
+  await selectCardAction(page.locator('.task-card').filter({ has: page.locator('#task-title-' + second.id) }), 'Переместить')
+  let move = page.getByRole('form', { name: 'Перемещение задачи' })
+  await move.getByLabel('Позиция').selectOption(String(tenth.id))
+  await move.getByRole('button', { name: 'Переместить' }).click()
+  await expect(todoTitles.first()).toHaveText(second.name)
+  await showList.click()
+  await expect(keys()).toHaveText(expectedKeys)
+
+  const row = entries.filter({ has: page.getByText(second.key!, { exact: true }) })
+  const panel = page.getByRole('complementary', { name: second.name })
+  await row.getByRole('button', { name: second.name, exact: true }).focus()
+  await page.keyboard.press('Enter')
+  await expect(panel.getByRole('heading', { name: second.name })).toBeFocused()
+  await panel.getByRole('button', { name: 'Редактировать' }).click()
+  const nameInput = panel.getByLabel('Название задачи')
+  const renamed = 'Переименовано из списка'
+  await nameInput.fill(renamed)
+  await showBoard.click()
+  await showList.click()
+  await expect(nameInput).toHaveValue(renamed)
+  await panel.getByRole('button', { name: 'Сохранить задачу' }).click()
+  await expect(row.getByRole('button', { name: renamed, exact: true })).toBeFocused()
+  await expect(keys()).toHaveText(expectedKeys)
+
+  await page.setViewportSize({ width: 390, height: 844 })
+  const wrapsWithoutOverflow = await entries.nth(2).evaluate((element) => {
+    const title = element.querySelector<HTMLElement>('.task-list-title')!
+    const key = element.querySelector('.task-list-key')!
+    return title.scrollWidth <= title.clientWidth && title.getBoundingClientRect().bottom <= key.getBoundingClientRect().top
+  })
+  expect(wrapsWithoutOverflow).toBe(true)
+  const actions = row.getByRole('button', { name: /Действия задачи/ })
+  await actions.focus()
+  await page.keyboard.press('ArrowDown')
+  await expect(row.getByRole('menuitem', { name: 'Переместить' })).toBeFocused()
+  await page.keyboard.press('Enter')
+  move = page.getByRole('form', { name: 'Перемещение задачи' })
+  await expect(move.getByLabel('Колонка')).toBeFocused()
+  await move.getByLabel('Колонка').selectOption(String(doing.id))
+  await move.getByRole('button', { name: 'Переместить' }).click()
+  await expect(row.getByRole('button', { name: renamed, exact: true })).toBeFocused()
+  await expect(row.locator('.task-list-section')).toHaveText(doing.name)
+  await expect(keys()).toHaveText(expectedKeys)
+
+  await page.reload()
+  const movedTitle = column(doing.id).locator('#task-title-' + second.id)
+  await expect(movedTitle).toHaveText(renamed)
+  await showList.click()
+  await expect(keys()).toHaveText(expectedKeys)
+  await expect(row.locator('.task-list-section')).toHaveText(doing.name)
+  expect(cli<BoardTask>('tasks:show', project.id, second.id)).toMatchObject({
+    id: second.id, key: second.key, name: renamed, sectionId: doing.id,
+  })
+})
+
 test('панель сохраняет геометрию канбана и прокрутку в обеих осях', async ({ page }) => {
   test.setTimeout(75_000)
   const project = cli<Project>('projects:create', 'Панель поверх доски')
