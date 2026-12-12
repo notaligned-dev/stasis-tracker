@@ -19,6 +19,7 @@ php $cli tasks:show $taskId --json --no-interaction
 
 - **Приложение.** В `backend/` находится HTTP API на Symfony и PostgreSQL, в `frontend/` — клиент Vue и TypeScript, в `cli/` — клиент того же API. Название и описание задачи общие для всех её досок. Колонка и позиция относятся к отдельному размещению в проекте. [Права и модель доступа](project-access.md) · [Контракт истории](task-history-ui.md).
 - **Рабочие данные.** Основной Compose-проект — `stasis-tracker`, адрес — `http://127.0.0.1:8080/`, том — `stasis-tracker_postgres_data`. [Установка](installation.md) · [Резервное копирование и восстановление](backup-and-restore.md).
+- **Рабочий интерфейс.** На странице проекта переключатель «Доска / Список» открывает канбан с ручной раскладкой или список по числовому ID. Выпущенные экраны находятся на странице «Доска — выпущено» общего макета. [OpenPencil](design/stasis-tracker.fig) · [Десктоп](design/task-list-release-desktop-dark.png) · [390 px](design/task-list-release-mobile-light-390.png).
 - **Проверки.** Для сквозного теста используйте временный изолированный Compose-проект. Тестовые данные и порт выделяются на запуск. [Команды в README](../README.md#тесты).
 
 [История выпусков](../CHANGELOG.md) · [Архив планов и приёмки](archive/README.md).
