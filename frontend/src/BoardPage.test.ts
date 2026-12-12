@@ -16,9 +16,13 @@ const first = { id: 11, sectionId: 21, position: 0, name: 'Первая зада
 const second = { id: 12, sectionId: 21, position: 1, name: 'Вторая задача', description: '' }
 
 function board(source: BoardTask[], target: BoardTask[] = []) {
+  const withFields = (tasks: BoardTask[]) => tasks.map(task => ({
+    fields: [{ key: 'deadline', name: 'Срок', type: 'date', value: null }],
+    ...task,
+  }))
   return { projectId: project.id, sections: [
-    { id: 21, name: 'К работе', tasks: source },
-    { id: 22, name: 'В работе', tasks: target },
+    { id: 21, name: 'К работе', tasks: withFields(source) },
+    { id: 22, name: 'В работе', tasks: withFields(target) },
   ] }
 }
 
@@ -30,7 +34,7 @@ it('lists the same tasks by numeric ID without rereading or reordering the board
     if (url === '/api/projects') return Response.json([project])
     if (url === '/api/project-sections') return Response.json([])
     if (url === '/api/projects/42') return Response.json(project)
-    if (url === '/api/projects/42/board') return Response.json(board([task10, task2], [task7]))
+    if (url === '/api/projects/42/board?include=fields') return Response.json(board([task10, task2], [task7]))
     throw new Error('Unexpected request to ' + url)
   })
   vi.stubGlobal('fetch', fetch)
@@ -53,7 +57,7 @@ it('keeps task and column drafts while switching views and restores focus in the
     if (url === '/api/projects') return Response.json([project])
     if (url === '/api/project-sections') return Response.json([])
     if (url === '/api/projects/42') return Response.json(project)
-    if (url === '/api/projects/42/board') return Response.json(board([first]))
+    if (url === '/api/projects/42/board?include=fields') return Response.json(board([first]))
     if (url === '/api/projects/42/tasks/11') return Response.json(first)
     throw new Error('Unexpected request to ' + url)
   }))
@@ -87,7 +91,7 @@ it('explains an empty project in list view', async () => {
     if (url === '/api/projects') return Response.json([project])
     if (url === '/api/project-sections') return Response.json([])
     if (url === '/api/projects/42') return Response.json(project)
-    if (url === '/api/projects/42/board') return Response.json(board([]))
+    if (url === '/api/projects/42/board?include=fields') return Response.json(board([]))
     throw new Error('Unexpected request to ' + url)
   }))
   const wrapper = mount(BoardPage, { props: { projectId: '42', userId: 7 } })
@@ -102,7 +106,7 @@ it('keeps unsaved text per task when the user switches cards in the open pane', 
     if (url === '/api/projects') return Response.json([project])
     if (url === '/api/project-sections') return Response.json([])
     if (url === '/api/projects/42') return Response.json(project)
-    if (url === '/api/projects/42/board') return Response.json(board([first, second]))
+    if (url === '/api/projects/42/board?include=fields') return Response.json(board([first, second]))
     if (url === '/api/projects/42/tasks/11') return Response.json(first)
     if (url === '/api/projects/42/tasks/12') return Response.json(second)
     throw new Error('Unexpected request to ' + url)
@@ -136,7 +140,7 @@ it.each([true, false])('renders the server order after a move attempt (saved: %s
     if (url === '/api/projects') return Response.json([project])
     if (url === '/api/project-sections') return Response.json([])
     if (url === '/api/projects/42') return Response.json(project)
-    if (url === '/api/projects/42/board') return Response.json(original)
+    if (url === '/api/projects/42/board?include=fields') return Response.json(original)
     if (url === '/api/auth/csrf') return Response.json({ projects: 'project-token' })
     if (options?.method === 'PATCH') {
       return new Promise<Response>((resolve) => { resolveWrite = resolve })
@@ -166,7 +170,7 @@ it.each([true, false])('renders the server order after a move attempt (saved: %s
     if (url === '/api/projects') return Response.json([project])
     if (url === '/api/project-sections') return Response.json([])
     if (url === '/api/projects/42') return Response.json(project)
-    if (url === '/api/projects/42/board') return Response.json(actual)
+    if (url === '/api/projects/42/board?include=fields') return Response.json(actual)
     throw new Error('Unexpected request to ' + url)
   }))
   resolveWrite(saved ? Response.json(moved) : Response.json({ error: 'anchor_not_found' }, { status: 404 }))
@@ -193,7 +197,7 @@ it('keeps a comment draft on send failure and renders the web, API and AI source
     if (url === '/api/projects') return Response.json([project])
     if (url === '/api/project-sections') return Response.json([])
     if (url === '/api/projects/42') return Response.json(project)
-    if (url === '/api/projects/42/board') return Response.json(board([first]))
+    if (url === '/api/projects/42/board?include=fields') return Response.json(board([first]))
     if (url === '/api/auth/csrf') return Response.json({ projects: 'project-token' })
     if (url === path && options?.method !== 'POST') return Response.json(comments)
     if (url === path && ++attempts === 1) return Response.json({ error: 'failure' }, { status: 500 })
@@ -242,7 +246,7 @@ function mountDiscussion(debate: (url: string, options?: RequestInit) => Respons
     if (url === '/api/projects') return Response.json([project])
     if (url === '/api/project-sections') return Response.json([])
     if (url === '/api/projects/42') return Response.json(project)
-    if (url === '/api/projects/42/board') return Response.json(board([first, second]))
+    if (url === '/api/projects/42/board?include=fields') return Response.json(board([first, second]))
     if (url === '/api/auth/csrf') return Response.json({ projects: 'project-token' })
     return debate(url, options)
   }))

@@ -1,7 +1,8 @@
 import { spawnSync } from 'node:child_process'
+import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { expect, test, type Locator, type Page } from '@playwright/test'
-import type { BoardSection, BoardTask, Project, ProjectBoard, ProjectMember, ProjectSection } from '../src/projectApi'
+import type { BoardSection, BoardTask, Project, ProjectBoard, ProjectMember, ProjectSection, TaskField, TaskFieldDefinition } from '../src/projectApi'
 
 const stasis = fileURLToPath(new URL('../../cli/stasis', import.meta.url))
 const repository = fileURLToPath(new URL('../..', import.meta.url))
@@ -59,6 +60,269 @@ async function selectCardAction(card: Locator, name: string) {
   await card.getByRole('button', { name: /Действия задачи/ }).click()
   await card.getByRole('menuitem', { name, exact: true }).click()
 }
+
+test('поля проекта и общие значения задачи работают в вебе и CLI', async ({ browser, page }) => {
+  test.setTimeout(90_000)
+  const source = cli<Project>('projects:create', 'Поля задач · проект')
+  const target = cli<Project>('projects:create', 'Поля задач · вторая доска')
+  const [todo] = cli<ProjectBoard>('projects:board', source.id).sections
+  const [, doing] = cli<ProjectBoard>('projects:board', target.id).sections
+  const shared = cli<BoardTask>('tasks:create', source.id, todo.id, 'Согласовать общий сценарий')
+  const old = cli<BoardTask>('tasks:create', source.id, todo.id, 'Старая задача без значений')
+  const another = cli<BoardTask>('tasks:create', source.id, todo.id, 'Обновить подсказки управления')
+  const privateTask = cli<BoardTask>('tasks:create', target.id, doing.id, 'Задача закрытой доски')
+  cli('tasks:place', source.id, shared.id, target.id, doing.id)
+  const sourcePath = '/projects/' + source.id
+  const targetPath = '/projects/' + target.id
+  const artifacts = process.env.STASIS_SA8_ARTIFACTS
+  async function shot(view: Page, name: string) {
+    if (artifacts) await view.screenshot({ path: join(artifacts, name + '.png') })
+  }
+  const taskFields = (id: number) => cli<TaskField[]>('tasks:fields', id)
+  const value = (id: number, key: string) => taskFields(id).find(field => field.key === key)?.value
+
+  await page.setViewportSize({ width: 1440, height: 900 })
+  await page.emulateMedia({ colorScheme: 'dark' })
+  await signIn(page, 'board-owner', sourcePath)
+  await expect(page.getByRole('link', { name: 'Открыть доску' })).toBeVisible()
+  await page.getByRole('link', { name: 'Поля задач', exact: true }).click()
+  await expect(page.getByRole('heading', { name: 'Поля задач', exact: true })).toBeVisible()
+  await page.getByRole('button', { name: 'Добавить поле' }).click()
+  await page.getByRole('form', { name: 'Новое поле' }).getByLabel('Название').fill('Ревьюер')
+  await page.getByRole('button', { name: 'Текст', exact: true }).click()
+  await page.getByRole('button', { name: 'Создать', exact: true }).click()
+  await expect(page.getByRole('status')).toHaveText('Поле добавлено.')
+  const [reviewer] = cli<TaskFieldDefinition[]>('projects:fields', source.id)
+  expect(reviewer.type).toBe('text')
+
+  await page.setViewportSize({ width: 390, height: 844 })
+  await page.emulateMedia({ colorScheme: 'light' })
+  await page.getByRole('button', { name: 'Добавить поле' }).click()
+  await page.getByRole('form', { name: 'Новое поле' }).getByLabel('Название').fill('Дата прогона')
+  await page.getByRole('button', { name: 'Дата', exact: true }).click()
+  await expect(page.getByRole('button', { name: 'Дата', exact: true })).toHaveAttribute('aria-pressed', 'true')
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(390)
+  await shot(page, 'settings-create-mobile')
+  await page.getByRole('button', { name: 'Создать', exact: true }).click()
+  await expect(page.getByRole('row').filter({ hasText: 'Дата прогона' })).toContainText('field_')
+  const [, playtest] = cli<TaskFieldDefinition[]>('projects:fields', source.id)
+  expect(playtest.type).toBe('date')
+  expect(taskFields(old.id).map(field => field.value)).toEqual([null, null, null])
+  cli('tasks:field-set', shared.id, 'deadline', '2028-02-29')
+  cli('tasks:field-set', shared.id, reviewer.key, 'Анна Волкова')
+  cli('tasks:field-set', shared.id, playtest.key, '2028-02-21')
+
+  await page.setViewportSize({ width: 1440, height: 900 })
+  await page.emulateMedia({ colorScheme: 'dark' })
+  await shot(page, 'settings-list-desktop')
+  await page.getByRole('link', { name: 'К проекту', exact: true }).click()
+  await page.getByRole('link', { name: 'Открыть доску' }).click()
+  await page.getByRole('button', { name: 'Список', exact: true }).click()
+  let sharedRow = page.getByRole('row').filter({ hasText: shared.name })
+  await expect(sharedRow).toContainText('29.02.2028')
+  await expect(sharedRow).toContainText('Анна Волкова')
+  await expect(sharedRow).toContainText('21.02.2028')
+  await sharedRow.getByRole('button', { name: shared.name, exact: true }).click()
+  const panel = page.locator('#task-panel')
+  await expect(panel.getByLabel('Срок', { exact: true })).toHaveValue('2028-02-29')
+  await expect(panel.getByLabel('Дата прогона', { exact: true })).toHaveValue('2028-02-21')
+  await expect(panel.getByRole('button', { name: /Добавить поле|Переименовать/ })).toHaveCount(0)
+  await shot(page, 'shared-task-desktop')
+  await panel.getByRole('button', { name: 'Закрыть', exact: true }).click()
+  await page.getByRole('button', { name: another.name, exact: true }).click()
+  await panel.getByLabel('Ревьюер', { exact: true }).fill('Илья Серов')
+  await panel.getByLabel('Ревьюер', { exact: true }).press('Tab')
+  await expect.poll(() => value(another.id, reviewer.key)).toBe('Илья Серов')
+  await panel.getByLabel('Дата прогона', { exact: true }).fill('2028-02-22')
+  await expect.poll(() => value(another.id, playtest.key)).toBe('2028-02-22')
+  expect(value(shared.id, reviewer.key)).toBe('Анна Волкова')
+
+  await page.goto(sourcePath + '/task-fields')
+  await page.getByRole('button', { name: 'Переименовать: Ревьюер', exact: true }).click()
+  const rename = page.getByRole('form', { name: 'Переименовать поле' })
+  await expect(rename).toContainText(reviewer.key)
+  await rename.getByLabel('Название').fill('Проверяющий')
+  await rename.getByRole('button', { name: 'Сохранить', exact: true }).click()
+  await expect(page.getByRole('row').filter({ hasText: 'Проверяющий' })).toContainText(reviewer.key)
+  expect(taskFields(another.id)).toContainEqual({ ...reviewer, name: 'Проверяющий', value: 'Илья Серов' })
+
+  await page.goto(targetPath + '/board')
+  await page.emulateMedia({ colorScheme: 'light' })
+  await page.getByRole('button', { name: shared.name, exact: true }).click()
+  await expect(panel).toContainText(doing.name)
+  await expect(panel.getByLabel('Проверяющий', { exact: true })).toHaveValue('Анна Волкова')
+  await expect(panel.getByLabel('Срок', { exact: true })).toHaveValue('2028-02-29')
+  await shot(page, 'second-placement-desktop')
+  await page.goto('/tasks/' + another.id)
+  await expect(page.getByLabel('Проверяющий', { exact: true })).toHaveValue('Илья Серов')
+  await page.getByRole('button', { name: 'Очистить: Дата прогона', exact: true }).click()
+  await expect(page.getByLabel('Дата прогона', { exact: true })).toHaveValue('')
+  expect(value(another.id, playtest.key)).toBeNull()
+  expect(value(shared.id, playtest.key)).toBe('2028-02-21')
+  await page.reload()
+  await expect(page.getByLabel('Дата прогона', { exact: true })).toHaveValue('')
+  await page.getByRole('tab', { name: 'История' }).click()
+  await expect(page.getByRole('heading', { name: 'Изменение поля «Дата прогона»' }).first()).toBeVisible()
+  await shot(page, 'permalink-desktop')
+
+  const sharedEmptyField = cli<TaskFieldDefinition>('projects:field-create', target.id, 'text', 'Решение по задаче')
+  const narrow = await browser.newContext({ viewport: { width: 390, height: 844 }, colorScheme: 'light' })
+  const membership = cli<ProjectMember>('projects:members:add', source.id, 'board-member')
+  const memberCli = cliClient(process.env.STASIS_E2E_MEMBER_TOKEN)
+  try {
+    const member = await narrow.newPage()
+    await signIn(member, 'board-member', sourcePath)
+    await expect(member.getByRole('link', { name: 'Поля задач', exact: true })).toHaveCount(0)
+    await member.goto(sourcePath + '/task-fields')
+    await expect(member.getByRole('alert')).toHaveText('Проект недоступен.')
+    await member.goto(sourcePath + '/board')
+    await member.getByRole('button', { name: 'Список', exact: true }).click()
+    sharedRow = member.getByRole('row').filter({ hasText: shared.name })
+    await expect(sharedRow).toContainText('29.02.2028')
+    await expect(sharedRow).toContainText('Анна Волкова')
+    expect(await member.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(390)
+    await shot(member, 'task-list-mobile')
+    await member.getByRole('button', { name: old.name, exact: true }).click()
+    const empty = member.locator('#task-panel')
+    for (const name of ['Срок', 'Проверяющий', 'Дата прогона']) {
+      await expect(empty.getByLabel(name, { exact: true })).toHaveValue('')
+      await expect(empty.getByLabel(name, { exact: true })).toBeInViewport({ ratio: 1 })
+    }
+    await shot(member, 'empty-task-mobile')
+    await member.goto('/tasks/' + shared.id)
+    const sharedInput = member.getByLabel(sharedEmptyField.name, { exact: true })
+    await expect(sharedInput).toHaveValue('')
+    expect(memberCli<TaskField[]>('tasks:fields', shared.id)).toContainEqual({ ...sharedEmptyField, value: null })
+    cli('tasks:field-set', shared.id, sharedEmptyField.key, 'Выполнено')
+    await member.reload()
+    await expect(sharedInput).toHaveValue('Выполнено')
+    await member.getByRole('button', { name: 'Очистить: ' + sharedEmptyField.name }).click()
+    await expect(sharedInput).toHaveValue('')
+    expect(memberCli<TaskField[]>('tasks:fields', shared.id)).toContainEqual({ ...sharedEmptyField, value: null })
+    memberCli('tasks:field-set', shared.id, sharedEmptyField.key, 'На проверке')
+    await member.goto(sourcePath + '/board')
+    await member.getByRole('button', { name: 'Список', exact: true }).click()
+    await expect(sharedRow).toContainText('На проверке')
+    await member.goto('/tasks/' + shared.id)
+    await member.getByLabel('Проверяющий', { exact: true }).fill('Анна Петрова')
+    await member.getByLabel('Проверяющий', { exact: true }).press('Tab')
+    await expect.poll(() => value(shared.id, reviewer.key)).toBe('Анна Петрова')
+    const sharedData = await member.request.get('/api/tasks/' + shared.id)
+    expect((await sharedData.json()).placements.map((placement: { projectId: number }) => placement.projectId)).toEqual([source.id])
+    expect((await member.request.get('/api' + targetPath + '/task-fields')).status()).toBe(404)
+    expect((await member.request.get('/api' + targetPath + '/board?include=fields')).status()).toBe(404)
+    expect((await member.request.get('/api/tasks/' + privateTask.id + '/fields')).status()).toBe(404)
+  } finally {
+    try {
+      await narrow.close()
+    } finally {
+      cli('projects:members:remove', source.id, membership.id)
+    }
+  }
+
+  await page.goto(targetPath + '/board')
+  await page.getByRole('button', { name: shared.name, exact: true }).click()
+  await expect(panel.getByLabel('Проверяющий', { exact: true })).toHaveValue('Анна Петрова')
+  await expect(panel.getByLabel('Дата прогона', { exact: true })).toHaveValue('2028-02-21')
+
+  const outsiderContext = await browser.newContext()
+  try {
+    const outsider = await outsiderContext.newPage()
+    await signIn(outsider, 'board-outsider', '/tasks/' + shared.id)
+    await expect(outsider.getByRole('alert')).toHaveText('Задача недоступна.')
+    expect((await outsider.request.get('/api/tasks/' + shared.id + '/fields')).status()).toBe(404)
+  } finally {
+    await outsiderContext.close()
+  }
+})
+
+test('запись значения завершается после закрытия панели и переживает переключение задач', async ({ page }) => {
+  const project = cli<Project>('projects:create', 'Проверка сохранения полей')
+  const section = cli<ProjectBoard>('projects:board', project.id).sections[0]
+  const first = cli<BoardTask>('tasks:create', project.id, section.id, 'Первая задача сохранения')
+  const second = cli<BoardTask>('tasks:create', project.id, section.id, 'Вторая задача сохранения')
+  const field = cli<TaskFieldDefinition>('projects:field-create', project.id, 'text', 'Ответственный')
+  cli('tasks:field-set', first.id, field.key, 'Первое значение')
+  cli('tasks:field-set', second.id, field.key, 'Другое значение')
+
+  await page.setViewportSize({ width: 1440, height: 900 })
+  await signIn(page, 'board-owner', '/projects/' + project.id + '/board')
+  await page.getByRole('button', { name: 'Список', exact: true }).click()
+  const panel = page.locator('#task-panel')
+  const input = panel.getByLabel(field.name, { exact: true })
+  const close = panel.getByRole('button', { name: 'Закрыть', exact: true })
+  const open = (task: BoardTask) => page.getByRole('button', { name: task.name, exact: true }).click()
+  const row = (task: BoardTask) => page.getByRole('row').filter({ hasText: task.name })
+  const fieldUrl = '/api/tasks/' + first.id + '/fields/' + field.key
+  const artifacts = process.env.STASIS_SA8_ARTIFACTS
+
+  async function closeAndSwitch(value: string, reject = false) {
+    const accepted = Promise.withResolvers<number>()
+    const release = Promise.withResolvers<void>()
+    await page.route('**' + fieldUrl, async route => {
+      try {
+        const response = reject ? undefined : await route.fetch()
+        accepted.resolve(response?.status() ?? 500)
+        await release.promise
+        if (response) await route.fulfill({ response })
+        else await route.fulfill({ status: 500, json: { error: 'test_failure' } })
+      } catch (error) {
+        accepted.reject(error)
+        throw error
+      }
+    }, { times: 1 })
+    await open(first)
+    await input.fill(value)
+    const delivered = page.waitForResponse(response => response.url().endsWith(fieldUrl) && response.request().method() === 'PATCH')
+    try {
+      await close.click()
+      await expect(panel).toHaveCount(0)
+      await open(second)
+      await expect(input).toHaveValue('Другое значение')
+      expect(await accepted.promise).toBe(reject ? 500 : 200)
+      if (!reject) {
+        await open(first)
+        await expect(input).toHaveValue(value)
+        await expect(input).toHaveAttribute('readonly', '')
+        await open(second)
+        await expect(input).toHaveValue('Другое значение')
+      }
+    } finally {
+      release.resolve()
+    }
+    expect((await delivered).status()).toBe(reject ? 500 : 200)
+  }
+
+  await closeAndSwitch('Обновлено при закрытии')
+  await expect(row(first)).toContainText('Обновлено при закрытии')
+  await expect(row(second)).toContainText('Другое значение')
+  await expect(input).toHaveValue('Другое значение')
+  if (artifacts) await page.screenshot({ path: join(artifacts, 'field-saved-after-close.png') })
+  await open(first)
+  await expect(input).toHaveValue('Обновлено при закрытии')
+  await close.click()
+
+  await closeAndSwitch('Ввод для повторной попытки', true)
+  await expect(page.getByRole('alert').filter({ hasText: 'Не удалось сохранить поле' })).toBeVisible()
+  await expect(row(first)).toContainText('Обновлено при закрытии')
+  expect(cli<TaskField[]>('tasks:fields', first.id)).toContainEqual({ ...field, value: 'Обновлено при закрытии' })
+  await open(first)
+  await expect(input).toHaveValue('Ввод для повторной попытки')
+  if (artifacts) await page.screenshot({ path: join(artifacts, 'field-save-retry.png') })
+  await panel.getByRole('button', { name: 'Повторить сохранение' }).click()
+  await expect(row(first)).toContainText('Ввод для повторной попытки')
+  await expect(panel.getByRole('alert')).toHaveCount(0)
+  await input.fill('Сохранено при переключении')
+  await open(second)
+  await expect(row(first)).toContainText('Сохранено при переключении')
+  await expect(input).toHaveValue('Другое значение')
+  await open(first)
+  await input.fill('Сохранено при закрытии клавишей')
+  await input.press('Escape')
+  await expect(panel).toHaveCount(0)
+  await expect(row(first)).toContainText('Сохранено при закрытии клавишей')
+  expect(cli<TaskField[]>('tasks:fields', second.id)).toContainEqual({ ...field, value: 'Другое значение' })
+})
 
 test('список сохраняет числовой порядок задач после перестановки, переименования и смены колонки', async ({ page }) => {
   test.setTimeout(60_000)
@@ -1511,6 +1775,11 @@ test('два пользователя видят общую задачу и по
   const task = cli<BoardTask>('tasks:create', source.id, sourceTodo.id, 'Общая задача MVP')
   const targetNeighbor = memberCli<BoardTask>('tasks:create', target.id, targetDoing.id, 'Задача проверки')
   cli<BoardTask>('tasks:place', source.id, task.id, target.id, targetTodo.id)
+  const reviewer = cli<TaskFieldDefinition>('projects:field-create', source.id, 'text', 'Проверяющий')
+  cli('tasks:field-set', task.id, reviewer.key, 'Анна Волкова')
+  memberCli('tasks:field-set', task.id, 'deadline', '2028-02-29')
+  const fieldsBefore = cli<TaskField[]>('tasks:fields', task.id)
+  expect(fieldsBefore.map(field => field.value)).toEqual(['2028-02-29', 'Анна Волкова'])
 
   await page.getByRole('link', { name: 'Открыть доску' }).click()
   const card = page.getByRole('article').filter({ has: page.getByText('ID ' + task.id, { exact: true }) })
@@ -1561,6 +1830,8 @@ test('два пользователя видят общую задачу и по
   expect(memberAfter('projects:members:list', target.id)).toEqual(targetMembers)
   expect(ownerAfter('projects:board', source.id)).toEqual(sourceBefore)
   expect(memberAfter('projects:board', target.id)).toEqual(targetBefore)
+  expect(ownerAfter('tasks:fields', task.id)).toEqual(fieldsBefore)
+  expect(memberAfter('tasks:fields', task.id)).toEqual(fieldsBefore)
 
   const reopened = await browser.newPage({ baseURL: restartedUrl.href })
   try {

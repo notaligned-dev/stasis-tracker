@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, onMounted, ref } from 'vue'
 import ProjectMembers from './ProjectMembers.vue'
+import ProjectTaskFields from './ProjectTaskFields.vue'
 import { groupProjects } from './projectGroups'
 import {
   createProjectSection, getProject, getProjectMembers, listProjectSections, listProjects, ProjectRequestError, saveProject,
@@ -11,7 +12,9 @@ const props = defineProps<{ userId: number }>()
 const emit = defineEmits<{ unauthenticated: []; 'session-changed': [] }>()
 const pathname = window.location.pathname
 const isDetail = pathname.startsWith('/projects/')
-const projectId = pathname.match(/^\/projects\/([1-9]\d*)\/?$/)?.[1]
+const projectRoute = pathname.match(/^\/projects\/([1-9]\d*)(\/task-fields)?\/?$/)
+const projectId = projectRoute?.[1]
+const isFieldSettings = !!projectRoute?.[2]
 
 const projects = ref<Project[]>([])
 const sections = ref<ProjectSection[]>([])
@@ -77,6 +80,11 @@ async function load() {
   try {
     if (projectId !== undefined) {
       const details = await getProject(projectId)
+      if (isFieldSettings) {
+        if (details.ownerId === props.userId) project.value = details
+        else markUnavailable()
+        return
+      }
       const [roster, visibleSections] = await Promise.all([
         getProjectMembers(projectId),
         details.ownerId === props.userId ? listProjectSections() : Promise.resolve([]),
@@ -182,15 +190,18 @@ onMounted(load)
 
 <template>
   <section class="projects">
-    <a v-if="isDetail" class="back-link" href="/">
+    <a v-if="isDetail" class="back-link" :href="isFieldSettings ? '/projects/' + projectId : '/'">
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true">
         <path d="m14 7-5 5 5 5" />
       </svg>
-      К списку проектов
+      {{ isFieldSettings ? 'К проекту' : 'К списку проектов' }}
     </a>
     <div v-if="!isDetail || project" class="projects-heading">
       <h2 class="page-title">{{ isDetail ? project?.name : 'Проекты' }}</h2>
-      <a v-if="project && projectId" class="button button-primary" :href="'/projects/' + projectId + '/board'">Открыть доску</a>
+      <div v-if="project && projectId && !isFieldSettings" class="project-heading-actions">
+        <a v-if="canEdit" class="button" :href="'/projects/' + projectId + '/task-fields'">Поля задач</a>
+        <a class="button button-primary" :href="'/projects/' + projectId + '/board'">Открыть доску</a>
+      </div>
     </div>
 
     <p v-if="loading" role="status">Загрузка…</p>
@@ -199,6 +210,8 @@ onMounted(load)
       <p class="message" role="alert">{{ loadError }}</p>
       <button class="button" type="button" @click="load">Повторить</button>
     </template>
+    <ProjectTaskFields v-else-if="isFieldSettings && projectId" :project-id="projectId" :account-id="userId"
+      @unavailable="markUnavailable" @unauthenticated="emit('unauthenticated')" @session-changed="emit('session-changed')" />
     <div v-else class="projects-grid">
       <section v-if="!isDetail" class="surface project-collection" aria-labelledby="projects-list-title">
         <h3 id="projects-list-title" class="surface-heading">Мои проекты</h3>
@@ -310,6 +323,8 @@ onMounted(load)
   gap: 1rem;
   margin-block: 0.55rem 1.65rem;
 }
+
+.project-heading-actions { display: flex; flex-wrap: wrap; gap: 0.6rem; }
 
 .projects-grid {
   display: grid;

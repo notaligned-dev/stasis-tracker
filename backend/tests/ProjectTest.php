@@ -965,6 +965,107 @@ final class ProjectTest extends WebTestCase
         self::assertSame(['error' => 'invalid_cursor'], $this->request('GET', $path.'?cursor[]=invalid', 400, headers: $member));
     }
 
+    public function testProjectFieldsApplyToExistingTasksAndKeepTheirKeysAndValues(): void
+    {
+        [, , $token] = $this->createAccount();
+        $owner = ['HTTP_AUTHORIZATION' => 'Bearer '.$token];
+        $project = $this->createProjectForBoard($owner);
+        $section = $this->request('GET', $project.'/board', 200, headers: $owner)['sections'][0]['id'];
+        $old = $this->createBoardTask($project, $section, 'До добавления поля', $owner);
+        $fields = $project.'/task-fields';
+        self::assertSame([], $this->request('GET', $fields, 200, headers: $owner));
+        $this->request('POST', $fields, 422, ['name' => 'Недопустимый тип', 'type' => 'number'], $owner);
+        $text = $this->request('POST', $fields, 201, ['name' => 'Ревьюер', 'type' => 'text'], $owner);
+        $date = $this->request('POST', $fields, 201, ['name' => 'Дата прогона', 'type' => 'date'], $owner);
+        $new = $this->createBoardTask($project, $section, 'После добавления поля', $owner);
+        $oldPath = '/api/tasks/'.$old.'/fields';
+        $newPath = '/api/tasks/'.$new.'/fields';
+        $empty = [
+            ['key' => 'deadline', 'name' => 'Срок', 'type' => 'date', 'value' => null],
+            $text + ['value' => null],
+            $date + ['value' => null],
+        ];
+        self::assertSame($empty, $this->request('GET', $oldPath, 200, headers: $owner));
+        self::assertSame($empty, $this->request('GET', $newPath, 200, headers: $owner));
+        $key = $text['key'];
+        $this->request('PATCH', $oldPath.'/'.$key, 200, ['value' => 'Анна Волкова'], $owner);
+        $this->request('PATCH', $newPath.'/'.$key, 200, ['value' => 'Илья Серов'], $owner);
+        $this->request('PATCH', $oldPath.'/deadline', 200, ['value' => '2028-02-29'], $owner);
+        $this->request('PATCH', $oldPath.'/'.$date['key'], 422, ['value' => '2028-02-30'], $owner);
+        $this->request('PATCH', $oldPath.'/deadline', 422, ['value' => '2028-02-29T00:00:00+05:00'], $owner);
+        $this->request('PATCH', $fields.'/'.$key, 422, ['name' => 'Проверяющий', 'type' => 'date'], $owner);
+        $eventCount = count($this->taskHistory($old));
+        $this->request('PATCH', $oldPath.'/deadline', 200, ['value' => '2028-02-29'], $owner);
+        self::assertCount($eventCount, $this->taskHistory($old));
+        $renamed = $this->request('PATCH', $fields.'/'.$key, 200, ['name' => 'Проверяющий'], $owner);
+        self::assertSame(array_replace($text, ['name' => 'Проверяющий']), $renamed);
+        self::assertSame($renamed + ['value' => 'Анна Волкова'], $this->request('GET', $oldPath, 200, headers: $owner)[1]);
+        $after = $this->request('PATCH', $newPath.'/'.$key, 200, ['value' => null], $owner);
+        self::assertSame($renamed + ['value' => null], $after[1]);
+        $rows = $this->request('GET', $project.'/board?include=fields', 200, headers: $owner)['sections'][0]['tasks'];
+        self::assertSame(['2028-02-29', 'Анна Волкова', null], array_column($rows[0]['fields'], 'value'));
+        self::assertSame([null, null, null], array_column($rows[1]['fields'], 'value'));
+        self::assertArrayNotHasKey('fields', $this->request('GET', $project.'/board', 200, headers: $owner)['sections'][0]['tasks'][0]);
+    }
+
+    public function testTaskFieldsAreSharedWithoutSharingFieldAdministrationOrPlacements(): void
+    {
+        [, , $ownerToken] = $this->createAccount();
+        [, $memberLogin, $memberToken] = $this->createAccount();
+        [, , $outsiderToken] = $this->createAccount();
+        $owner = ['HTTP_AUTHORIZATION' => 'Bearer '.$ownerToken];
+        $member = ['HTTP_AUTHORIZATION' => 'Bearer '.$memberToken];
+        $outsider = ['HTTP_AUTHORIZATION' => 'Bearer '.$outsiderToken];
+        $source = $this->createProjectForBoard($owner);
+        $target = $this->createProjectForBoard($owner);
+        $this->request('POST', $source.'/members', 200, ['login' => $memberLogin], $owner);
+        $sourceSection = $this->request('GET', $source.'/board', 200, headers: $owner)['sections'][0]['id'];
+        $targetSection = $this->request('GET', $target.'/board', 200, headers: $owner)['sections'][1]['id'];
+        $taskId = $this->createBoardTask($source, $sourceSection, 'Общая задача', $owner);
+        $privateId = $this->createBoardTask($target, $targetSection, 'Закрытая задача', $owner);
+        $definition = ['name' => 'Ревьюер', 'type' => 'text'];
+        $sourceField = $this->request('POST', $source.'/task-fields', 201, $definition, $owner);
+        $targetField = $this->request('POST', $target.'/task-fields', 201, $definition, $owner);
+        self::assertNotSame($sourceField['key'], $targetField['key']);
+        $this->request('PATCH', $source.'/task-fields/'.$targetField['key'], 404, ['name' => 'Несвойственное поле'], $owner);
+        $placement = ['targetProjectId' => (int) basename($target), 'sectionId' => $targetSection];
+        $this->request('POST', $source.'/tasks/'.$taskId.'/placements', 201, $placement, $owner);
+        $fields = '/api/tasks/'.$taskId.'/fields';
+        $this->request('GET', $fields, 404, headers: $outsider);
+        $this->request('GET', '/api/tasks/'.$privateId.'/fields', 404, headers: $member);
+        $this->request('PATCH', '/api/tasks/'.$privateId.'/fields/'.$targetField['key'], 404, ['value' => 'Нет доступа'], $member);
+        $this->request('GET', $target.'/task-fields', 404, headers: $member);
+        $this->request('GET', $target.'/board?include=fields', 404, headers: $member);
+        $this->request('POST', $source.'/task-fields', 404, $definition, $member);
+        $this->request('PATCH', $target.'/task-fields/'.$targetField['key'], 404, ['name' => 'Другое'], $member);
+        $this->request('PATCH', $fields.'/'.$targetField['key'], 404, ['value' => 'Нет доступа'], $outsider);
+        $empty = $this->request('GET', $fields, 200, headers: $owner);
+        self::assertSame($targetField + ['value' => null], $empty[2]);
+        self::assertSame($empty, $this->request('GET', $fields, 200, headers: $member));
+        self::assertSame($empty, $this->request('GET', $source.'/board?include=fields', 200, headers: $member)['sections'][0]['tasks'][0]['fields']);
+        $this->request('PATCH', $fields.'/'.$targetField['key'], 200, ['value' => 'Общие данные'], $owner);
+        $csrf = ['HTTP_X_CSRF_TOKEN' => $this->signIn($memberLogin)];
+        $this->request('PATCH', $fields.'/'.$targetField['key'], 403, ['value' => 'Нет CSRF']);
+        self::assertSame($empty, $this->request('PATCH', $fields.'/'.$targetField['key'], 200, ['value' => null], $member));
+        self::assertSame($empty, $this->request('GET', $fields, 200, headers: $member));
+        $values = $this->request('PATCH', $fields.'/'.$targetField['key'], 200, ['value' => 'Значение общей задачи'], $csrf);
+        self::assertSame($targetField + ['value' => 'Значение общей задачи'], $values[2]);
+        $targetTasks = $this->request('GET', $target.'/board?include=fields', 200, headers: $owner)['sections'][1]['tasks'];
+        self::assertSame($values, $targetTasks[1]['fields']);
+        $sourceTask = $this->request('GET', $source.'/board?include=fields', 200, headers: $member)['sections'][0]['tasks'][0];
+        self::assertSame($values, $sourceTask['fields']);
+        self::assertSame([$sourceSection, 0], [$sourceTask['sectionId'], $sourceTask['position']]);
+        self::assertSame([$targetSection, 1], [$targetTasks[1]['sectionId'], $targetTasks[1]['position']]);
+        self::assertCount(1, $this->request('GET', '/api/tasks/'.$taskId, 200, headers: $member)['placements']);
+        $history = $this->request('GET', '/api/tasks/'.$taskId.'/history', 200, headers: $member)['events'][0];
+        self::assertNull($history['project']);
+        self::assertSame(['field' => $targetField + ['value' => 'Значение общей задачи']], $history['newValues']);
+        $this->request('DELETE', $target.'/tasks/'.$taskId.'/placement', 200, headers: $owner);
+        self::assertSame($values, $this->request('GET', $fields, 200, headers: $member));
+        self::assertSame($empty, $this->request('PATCH', $fields.'/'.$targetField['key'], 200, ['value' => null], $member));
+        self::assertSame($values, $this->request('PATCH', $fields.'/'.$targetField['key'], 200, ['value' => 'Значение общей задачи'], $member));
+    }
+
     private function taskHistory(int $taskId): array
     {
         $events = $this->connection->fetchAllAssociative(

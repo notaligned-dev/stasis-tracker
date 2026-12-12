@@ -1,14 +1,24 @@
 <script setup lang="ts">
 import { computed } from 'vue'
 import TaskActionMenu, { type TaskMenuAction } from './TaskActionMenu.vue'
-import type { BoardSection } from './projectApi'
+import type { BoardSection, BoardTask } from './projectApi'
+import { fieldDisplayValue } from './taskFieldDisplay'
 
 const props = defineProps<{ sections: BoardSection[]; selectedId?: number; disabled: boolean }>()
 const emit = defineEmits<{ open: [taskId: number]; action: [action: TaskMenuAction, taskId: number] }>()
 
 const rows = computed(() => props.sections
-  .flatMap((section) => section.tasks.map((task) => ({ task, sectionName: section.name })))
+  .flatMap((section) => section.tasks.map((task) => ({
+    task, sectionName: section.name,
+    deadline: deadlineValue(task),
+    custom: task.fields?.filter(field => field.key !== 'deadline' && field.value !== null) ?? [],
+  })))
   .sort((a, b) => a.task.id - b.task.id))
+
+function deadlineValue(task: BoardTask) {
+  const field = task.fields?.find(item => item.key === 'deadline')
+  return field ? fieldDisplayValue(field) : ''
+}
 </script>
 
 <template>
@@ -16,12 +26,14 @@ const rows = computed(() => props.sections
     <div class="task-list-header" role="row">
       <span role="columnheader">Ключ / ID</span>
       <span role="columnheader">Название</span>
+      <span role="columnheader">Срок</span>
       <span role="columnheader">Колонка</span>
       <span role="columnheader" aria-label="Действия"></span>
     </div>
     <div role="rowgroup">
-      <div v-for="{ task, sectionName } in rows" :key="task.id" class="task-list-row"
-        :class="{ 'selected-row': task.id === selectedId, 'clickable-row': !disabled }"
+      <div v-for="{ task, sectionName, deadline, custom } in rows" :key="task.id" class="task-list-row"
+        :class="{ 'selected-row': task.id === selectedId, 'clickable-row': !disabled,
+          'with-deadline': deadline, 'with-custom-fields': custom.length }"
         role="row" @click="!disabled && emit('open', task.id)">
         <span class="task-list-key" role="cell">{{ task.key ?? 'ID ' + task.id }}</span>
         <div class="task-list-name" role="cell">
@@ -29,6 +41,16 @@ const rows = computed(() => props.sections
             :aria-expanded="task.id === selectedId" :aria-controls="task.id === selectedId ? 'task-panel' : undefined">
             {{ task.name }}
           </button>
+          <dl v-if="custom.length" class="task-list-fields" aria-label="Поля задачи">
+            <div v-for="field in custom" :key="field.key">
+              <dt>{{ field.name }}</dt>
+              <dd>{{ fieldDisplayValue(field) }}</dd>
+            </div>
+          </dl>
+        </div>
+        <div class="task-list-deadline" role="cell">
+          <span v-if="deadline" class="mobile-deadline-label">Срок</span>
+          <span>{{ deadline || '—' }}</span>
         </div>
         <div class="task-list-column" role="cell">
           <span class="tag task-list-section">{{ sectionName }}</span>
@@ -45,7 +67,7 @@ const rows = computed(() => props.sections
 
 <style scoped>
 .task-list {
-  --list-columns: 5rem minmax(0, 1fr) clamp(9rem, 17vw, 11rem) 2.25rem;
+  --list-columns: 5rem minmax(0, 1fr) 6.4rem clamp(6rem, 12vw, 11rem) 2.25rem;
 }
 
 .task-list-header, .task-list-row {
@@ -69,6 +91,38 @@ const rows = computed(() => props.sections
   min-height: 3.25rem;
   border-top: 1px solid var(--color-border);
 }
+
+.task-list-row.with-custom-fields {
+  row-gap: 0;
+  padding-block: 0.4rem 0.55rem;
+}
+
+.task-list-deadline {
+  color: var(--color-muted);
+  font-size: 0.875rem;
+  font-variant-numeric: tabular-nums;
+}
+
+.mobile-deadline-label { display: none; }
+
+.task-list-fields {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.15rem 1rem;
+  min-width: 0;
+  margin: 0 0 0.3rem;
+  font-size: 0.78rem;
+}
+
+.task-list-fields > div {
+  display: grid;
+  grid-template-columns: minmax(0, auto) minmax(0, 1fr);
+  gap: 0.45rem;
+  overflow-wrap: anywhere;
+}
+
+.task-list-fields dt { color: var(--color-muted); }
+.task-list-fields dd { margin: 0; font-weight: 600; }
 
 .task-list-row:last-child {
   border-radius: 0 0 0.85rem 0.85rem;
@@ -150,18 +204,38 @@ const rows = computed(() => props.sections
     padding: 0.5rem 0.375rem 0.5rem 0.875rem;
   }
 
+  .task-list-row.with-deadline { grid-template-areas: 'name name actions' 'key section actions' 'due due actions'; }
+  .task-list-row.with-custom-fields { grid-template-areas: 'name name actions' 'key section actions' 'fields fields actions'; }
+  .task-list-row.with-deadline.with-custom-fields {
+    grid-template-areas: 'name name actions' 'key section actions' 'due due actions' 'fields fields actions';
+  }
+  .task-list-row.with-custom-fields { row-gap: 0.25rem; }
+
   .task-list-row:first-child {
     border-top: 0;
     border-start-start-radius: 0.85rem;
     border-start-end-radius: 0.85rem;
   }
 
-  .task-list-name { grid-area: name; }
+  .task-list-name { display: contents; }
   .task-list-key { grid-area: key; }
   .task-list-column { grid-area: section; }
   .task-list-actions { grid-area: actions; align-self: start; }
+  .task-list-deadline {
+    grid-area: due;
+    display: none;
+    font-size: 0.78rem;
+  }
+  .with-deadline .task-list-deadline, .task-list-fields > div {
+    display: grid;
+    grid-template-columns: 6rem minmax(0, 1fr);
+  }
+  .mobile-deadline-label { display: inline; }
+  .task-list-fields { grid-area: fields; flex-direction: column; margin: 0; }
+  .task-list-fields > div { gap: 0; }
 
   .task-list-title {
+    grid-area: name;
     min-height: 1.25rem;
     padding: 0;
   }

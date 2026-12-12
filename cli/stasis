@@ -9,6 +9,7 @@ use Stasis\Cli\ProjectCommand;
 use Stasis\Cli\ProjectMemberCommand;
 use Stasis\Cli\ProjectSectionCommand;
 use Stasis\Cli\TaskCommentCommand;
+use Stasis\Cli\TaskFieldCommand;
 use Stasis\Cli\WhoAmICommand;
 use Symfony\Component\Console\Application;
 
@@ -36,5 +37,8 @@ foreach (array_keys(BoardCommand::ACTIONS) as $action) {
 }
 foreach (array_keys(TaskCommentCommand::ACTIONS) as $action) {
     $application->addCommand(new TaskCommentCommand($action, $api));
+}
+foreach (array_keys(TaskFieldCommand::ACTIONS) as $action) {
+    $application->addCommand(new TaskFieldCommand($action, $api));
 }
 $application->run();

@@ -122,6 +122,27 @@ php cli/stasis tasks:comment --help
 
 Команды принимают глобальный числовой ID задачи. `tasks:comments --json` возвращает массив от старого комментария к новому, `tasks:comment --json` — созданный комментарий. Сервер определяет автора и время. В JSON у комментария есть `id`, `author` с `id` и `login`, `createdAt` в UTC, `text` и `source`. Сессия браузера даёт `web`, токен по умолчанию — `api`. При публикации агентом укажите `--source=ai`. В браузере у записей с токеном видны метки «API» или «ИИ». [Методы и коды ошибок](docs/project-access.md#http-api-комментариев).
 
+### Поля задач
+
+Владелец проекта создаёт текстовые поля и поля даты в разделе «Поля задач» на странице проекта. Каждое поле сразу доступно в старых и новых задачах. В панели задачи и по постоянной ссылке можно изменить или очистить значение. В списке видны срок и заполненные пользовательские поля.
+
+```sh
+php cli/stasis projects:field-create 1 text "Ревьюер" --json
+php cli/stasis projects:field-create 1 date "Дата прогона" --json
+php cli/stasis projects:fields 1 --json
+php cli/stasis projects:field-rename 1 field_7 "Проверяющий" --json
+php cli/stasis tasks:fields 13 --json
+php cli/stasis tasks:field-set 13 field_7 "Анна Волкова" --json
+php cli/stasis tasks:field-set 13 deadline 2028-02-29 --json
+php cli/stasis tasks:field-set 13 field_7 --clear --json
+```
+
+Для настроек указывают ID проекта. Возьмите постоянный ключ, например `field_7`, из результата создания поля или списка полей. Переименование сохраняет ключ и значения задач. Ключ встроенного срока — `deadline`. Даты передаются в формате `ГГГГ-ММ-ДД`, без времени и часового пояса.
+
+Команды `tasks:fields` и `tasks:field-set` принимают глобальный числовой ID задачи и в JSON возвращают список её полей с текущими значениями. У всех участников общей задачи один набор полей, включая пустые значения (`null`). Ранее заполненные поля остаются у задачи после снятия размещения и доступны для повторного заполнения. Доступ к настройкам проекта проверяется отдельно.
+
+Веб и CLI используют `/api/projects/{id}/task-fields` для определений и `/api/tasks/{id}/fields` для значений. Ответ доски включает поля при параметре `?include=fields`.
+
 ## Тесты
 
 ```sh
@@ -136,6 +157,7 @@ php cli/tests/projects.php
 php cli/tests/members.php
 php cli/tests/board.php
 php cli/tests/comments.php
+php cli/tests/task-fields.php
 ```
 
 Для тестов веб-клиента вне Docker используйте версию Node.js из [Dockerfile веб-клиента](frontend/Dockerfile).

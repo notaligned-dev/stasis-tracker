@@ -201,7 +201,8 @@ onUnmounted(() => {
           @unauthenticated="sessionExpired"
           @session-changed="sessionChanged"
         />
-        <TaskPage v-else-if="taskId" :key="user.id + ':' + taskId" :task-id="taskId" :account-id="user.id" @unauthenticated="sessionExpired" />
+        <TaskPage v-else-if="taskId" :key="user.id + ':' + taskId" :task-id="taskId" :account-id="user.id"
+          @unauthenticated="sessionExpired" @session-changed="sessionChanged" />
         <ProjectsPage v-else :key="user.id" :user-id="user.id"
           @unauthenticated="sessionExpired" @session-changed="sessionChanged" />
       </div>

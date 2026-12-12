@@ -3,6 +3,7 @@
 namespace App\Controller;
 
 use App\Board\Boards;
+use App\Board\TaskFieldStore;
 use App\Entity\Project;
 use App\Entity\User;
 use App\Project\Projects;
@@ -22,11 +23,12 @@ final class BoardController
         private Projects $projects,
         private Boards $boards,
         private ProjectWriteGuard $writeGuard,
+        private TaskFieldStore $taskFields,
     ) {
     }
 
     #[Route('/board', methods: ['GET'])]
-    public function read(#[CurrentUser] ?User $user, string $id): JsonResponse
+    public function read(#[CurrentUser] ?User $user, string $id, Request $request): JsonResponse
     {
         $project = $this->resolveProject($user, $id);
         if ($project instanceof JsonResponse) {
@@ -35,6 +37,17 @@ final class BoardController
         $board = $this->boards->read($project->getId());
         foreach ($board['sections'] as $index => $section) {
             $board['sections'][$index]['tasks'] = array_map(fn (array $task): array => $this->taskData($project, $task), $section['tasks']);
+        }
+        if ('fields' === $request->query->get('include')) {
+            $taskIds = array_column(array_merge(...array_column($board['sections'], 'tasks')), 'id');
+            $fields = $this->taskFields->read($taskIds, $user->getId());
+            foreach ($board['sections'] as &$section) {
+                foreach ($section['tasks'] as &$task) {
+                    $task['fields'] = $fields[$task['id']] ?? [];
+                }
+                unset($task);
+            }
+            unset($section);
         }
 
         return $this->respond($board);

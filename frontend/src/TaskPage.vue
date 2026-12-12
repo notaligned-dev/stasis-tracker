@@ -1,15 +1,30 @@
 <script setup lang="ts">
 import { onBeforeUnmount, onMounted, ref } from 'vue'
-import { getTaskById, ProjectRequestError, type TaskDetails } from './projectApi'
+import { getTaskById, ProjectRequestError, type TaskDetails, type TaskField } from './projectApi'
 import TaskCopyActions from './TaskCopyActions.vue'
 import TaskDiscussionTabs from './TaskDiscussionTabs.vue'
+import TaskFieldValues from './TaskFieldValues.vue'
+import { useTaskFieldWrites } from './taskFieldWrites'
 
 const props = defineProps<{ taskId: string; accountId: number }>()
-const emit = defineEmits<{ unauthenticated: [] }>()
+const emit = defineEmits<{ unauthenticated: []; 'session-changed': [] }>()
 const task = ref<TaskDetails | null>(null)
 const loading = ref(true)
 const missing = ref(false)
+const historyRevision = ref(0)
+const taskFields = ref<TaskField[]>()
+const fieldWrites = useTaskFieldWrites(props.accountId, (taskId, fields) => {
+  acceptFields(taskId, fields)
+  historyRevision.value++
+}, failure => {
+  if (failure.code === 'session_changed') emit('session-changed')
+  else emit('unauthenticated')
+})
 const controller = new AbortController()
+
+function acceptFields(taskId: number, fields: TaskField[]) {
+  if (task.value?.id === taskId) taskFields.value = fields
+}
 
 async function loadTask() {
   loading.value = true
@@ -41,10 +56,13 @@ onBeforeUnmount(() => controller.abort())
       <h3>Описание</h3>
       <p v-if="task.description" class="task-description">{{ task.description }}</p>
       <p v-else class="task-description empty">Описание пока не добавлено.</p>
+      <TaskFieldValues :task-id="task.id" :initial="taskFields" :write="fieldWrites.states.get(task.id)"
+        @values="acceptFields" @save="fieldWrites.save" @unauthenticated="emit('unauthenticated')" />
       <footer>
         <TaskCopyActions :task-id="task.id" />
       </footer>
-      <TaskDiscussionTabs class="page-discussion" :task-id="task.id" :account-id="accountId" @unauthenticated="emit('unauthenticated')" />
+      <TaskDiscussionTabs class="page-discussion" :task-id="task.id" :account-id="accountId" :history-revision="historyRevision"
+        @unauthenticated="emit('unauthenticated')" />
     </template>
     <p v-else-if="missing" class="message task-state" role="alert">Задача недоступна.</p>
     <template v-else>

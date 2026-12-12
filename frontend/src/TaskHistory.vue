@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { nextTick, onBeforeUnmount, ref, watch } from 'vue'
 import { listTaskHistory, ProjectRequestError, type TaskHistoryEvent, type TaskHistoryValues } from './projectApi'
+import { fieldDisplayValue } from './taskFieldDisplay'
 
 const props = defineProps<{ taskId: number; revision?: number }>()
 const emit = defineEmits<{ unauthenticated: [] }>()
@@ -75,6 +76,7 @@ function title(event: TaskHistoryEvent): string {
     case 'placement_removed': return 'Удаление размещения'
     case 'updated': {
       const fields = event.newValues
+      if (fields?.field) return 'Изменение поля «' + fields.field.name + '»'
       if (fields?.name !== undefined && fields.description !== undefined) return 'Изменение названия и описания'
       return fields?.name !== undefined ? 'Изменение названия' : 'Изменение описания'
     }
@@ -125,6 +127,14 @@ onBeforeUnmount(() => request?.abort())
               <span v-if="event.newValues">{{ placement(event.newValues, !sameColumn(event)) }}</span>
             </p>
           </template>
+          <div v-else-if="event.newValues?.field" class="history-values">
+            <dl :aria-label="event.newValues.field.name">
+              <dt>До</dt>
+              <dd>{{ (event.oldValues?.field && fieldDisplayValue(event.oldValues.field)) || 'Пусто' }}</dd>
+              <dt><span class="sr-only">После</span><span class="history-arrow" aria-hidden="true">→</span></dt>
+              <dd>{{ fieldDisplayValue(event.newValues.field) || 'Пусто' }}</dd>
+            </dl>
+          </div>
           <template v-else-if="event.operation === 'updated'">
             <template v-for="field in fields" :key="field">
               <div v-if="event.newValues?.[field] !== undefined" class="history-values">

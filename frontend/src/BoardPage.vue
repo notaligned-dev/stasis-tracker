@@ -8,12 +8,14 @@ import type { TaskMenuAction } from './TaskActionMenu.vue'
 import TaskPanel from './TaskPanel.vue'
 import TaskDiscussionTabs from './TaskDiscussionTabs.vue'
 import TaskCopyActions from './TaskCopyActions.vue'
+import TaskFieldValues from './TaskFieldValues.vue'
+import { useTaskFieldWrites } from './taskFieldWrites'
 import TaskMoveForm from './TaskMoveForm.vue'
 import TaskPlacementForm from './TaskPlacementForm.vue'
 import { TaskDrafts } from './TaskDrafts'
 import {
   createTask, getProject, getProjectBoard, getTask, moveTask, placeTask, ProjectRequestError, removePlacement, saveSection, updateTask,
-  type BoardSection, type BoardTask, type Project, type ProjectBoard, type ProjectFields,
+  type BoardSection, type BoardTask, type Project, type ProjectBoard, type ProjectFields, type TaskField,
 } from './projectApi'
 import { getSession } from './sessionApi'
 
@@ -40,6 +42,12 @@ const inlineOrigin = ref('')
 const taskOrigin = ref('')
 const placementAttempt = ref(0)
 const historyRevision = ref(0)
+let fieldWriteRevision = 0
+const recentFieldWrites = new Map<number, { revision: number; fields: TaskField[] }>()
+const taskFieldWrites = useTaskFieldWrites(props.userId, acceptFieldWrite, failure => {
+  if (failure.code === 'session_changed') emit('session-changed')
+  else emit('unauthenticated')
+})
 const pending = ref(false)
 const inlineError = ref('')
 const taskError = ref('')
@@ -54,6 +62,17 @@ const activeTask = computed(() => {
   const section = board.value?.sections.find(({ tasks }) => tasks.some(({ id }) => id === action.taskId))
   const task = section?.tasks.find(({ id }) => id === action.taskId)
   return task && section ? { task, section } : null
+})
+const fieldSaveErrors = computed(() => {
+  const action = taskAction.value
+  const taskWithVisibleEditor = action?.kind === 'view-task' && !editorInitial.value ? action.taskId : undefined
+  const errors: { taskId: number; text: string }[] = []
+  for (const [taskId, write] of taskFieldWrites.states) {
+    if (write.pending || taskId === taskWithVisibleEditor) continue
+    const task = boardTask(taskId)
+    if (task) errors.push({ taskId, text: 'Задача «' + task.name + '». ' + write.error })
+  }
+  return errors
 })
 const taskActionTitles = {
   'move-task': 'Перемещение задачи',
@@ -77,8 +96,15 @@ function markUnavailable() {
 async function load({ keepBoard = false, reportError = true } = {}) {
   if (!keepBoard) loading.value = true
   loadError.value = ''
+  const startedAt = fieldWriteRevision
   try {
     const [details, data] = await Promise.all([getProject(props.projectId), getProjectBoard(props.projectId)])
+    if (fieldWriteRevision !== startedAt) {
+      for (const task of data.sections.flatMap(section => section.tasks)) {
+        const write = recentFieldWrites.get(task.id)
+        if (write && write.revision > startedAt) task.fields = write.fields
+      }
+    }
     project.value = details
     board.value = data
   } catch (error) {
@@ -295,6 +321,21 @@ function editTask(task: BoardTask, fields: Partial<ProjectFields>) {
   }, 'Задача сохранена.', 'task')
 }
 
+function boardTask(taskId: number) {
+  return board.value?.sections.flatMap(section => section.tasks).find(task => task.id === taskId)
+}
+
+function updateFieldValues(taskId: number, fields: TaskField[]) {
+  const task = boardTask(taskId)
+  if (task) task.fields = fields
+}
+
+function acceptFieldWrite(taskId: number, fields: TaskField[]) {
+  recentFieldWrites.set(taskId, { revision: ++fieldWriteRevision, fields })
+  updateFieldValues(taskId, fields)
+  if (taskAction.value?.taskId === taskId) historyRevision.value++
+}
+
 function addPlacement(taskId: number, targetProjectId: number, sectionId: number) {
   void save(async () => {
     await placeTask(props.projectId, taskId, targetProjectId, sectionId)
@@ -423,6 +464,7 @@ onMounted(load)
         <button class="button" type="button" @click="load()">Повторить</button>
       </template>
       <template v-else-if="board && project">
+        <p v-for="failure in fieldSaveErrors" :key="failure.taskId" class="message" role="alert">{{ failure.text }}</p>
         <div class="board-header">
           <h2 id="board-title" class="page-title" tabindex="-1">{{ project.name }}</h2>
           <div class="board-view-controls">
@@ -507,6 +549,7 @@ onMounted(load)
       </template>
     </section>
     <TaskPanel v-if="activeTask && taskAction && board && !loadError" id="task-panel" class="board-task-panel"
+      :class="{ 'has-custom-task-fields': activeTask.task.fields?.some(field => field.key !== 'deadline') }"
       :key="taskAction.kind + '-' + taskAction.taskId" :title="panelTitle" :task-name="activeTask.task.name"
       :task-reference="activeTask.task.key ?? 'ID ' + activeTask.task.id" :section="activeTask.section.name" :pending="pending"
       :editing="taskAction.kind === 'view-task' && !!editorInitial" :tabbed="taskAction.kind === 'view-task' && !editorInitial"
@@ -520,6 +563,9 @@ onMounted(load)
           @unauthenticated="emit('unauthenticated')">
           <p v-if="activeTask.task.description" class="full-description" tabindex="0">{{ activeTask.task.description }}</p>
           <p v-else class="empty-description">Описание пока не добавлено.</p>
+          <TaskFieldValues :task-id="activeTask.task.id" :initial="activeTask.task.fields"
+            :write="taskFieldWrites.states.get(activeTask.task.id)"
+            @values="updateFieldValues" @save="taskFieldWrites.save" @unauthenticated="emit('unauthenticated')" />
           <p v-if="taskError" class="message" role="alert">{{ taskError }}</p>
         </TaskDiscussionTabs>
       </template>
@@ -777,6 +823,10 @@ onMounted(load)
     inset-block-start: auto;
     inline-size: 100%;
     block-size: 52.38%;
+  }
+
+  .board-task-panel.has-custom-task-fields:has(:deep([data-task-tab="description"][aria-selected="true"])) {
+    block-size: min(67%, 31rem);
   }
 
   .board-task-panel:has(:deep([data-task-tab="comments"][aria-selected="true"])) {

@@ -65,6 +65,9 @@ final class TaskHistoryTimeline
 
         $snapshot = json_decode($json, true, flags: JSON_THROW_ON_ERROR);
         $values = array_intersect_key($snapshot, ['name' => true, 'description' => true]);
+        if (isset($snapshot['field']) && !$hasProject) {
+            $values['field'] = array_intersect_key($snapshot['field'], ['key' => true, 'name' => true, 'type' => true, 'value' => true]);
+        }
         if ($hasProject) {
             $values += array_intersect_key($snapshot, ['sectionId' => true, 'position' => true, 'index' => true]);
             if (isset($values['sectionId'])) {
