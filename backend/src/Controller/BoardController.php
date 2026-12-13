@@ -3,6 +3,8 @@
 namespace App\Controller;
 
 use App\Board\Boards;
+use App\Board\BoardSelection;
+use App\Board\SavedViewStore;
 use App\Board\TaskFieldDisplay;
 use App\Board\TaskFieldStore;
 use App\Entity\Project;
@@ -26,6 +28,8 @@ final class BoardController
         private ProjectWriteGuard $writeGuard,
         private TaskFieldStore $taskFields,
         private TaskFieldDisplay $fieldDisplay,
+        private BoardSelection $selection,
+        private SavedViewStore $savedViews,
     ) {
     }
 
@@ -40,9 +44,41 @@ final class BoardController
         foreach ($board['sections'] as $index => $section) {
             $board['sections'][$index]['tasks'] = array_map(fn (array $task): array => $this->taskData($project, $task), $section['tasks']);
         }
-        if ('fields' === $request->query->get('include')) {
+        $params = $request->query->all();
+        $includeFields = 'fields' === ($params['include'] ?? null);
+        $settings = array_intersect_key($params, array_flip(['layout', 'sort', 'query', 'filters']));
+        $reference = array_intersect_key($params, array_flip(['savedView', 'savedViewId']));
+        if ($reference) {
+            if ($settings || count($reference) !== 1 || !is_string(reset($reference)) || '' === reset($reference)) {
+                return $this->error('invalid_board_selection', Response::HTTP_UNPROCESSABLE_ENTITY);
+            }
+            $saved = $this->findSavedView($project->getId(), $user->getId(), $reference);
+            if ($saved instanceof JsonResponse) {
+                return $saved;
+            }
+            $settings = $saved['config'];
+        } elseif (array_key_exists('filters', $settings)) {
+            $settings['filters'] = is_string($settings['filters']) ? json_decode($settings['filters']) : null;
+            if (!is_array($settings['filters'])) {
+                return $this->error('invalid_board_selection', Response::HTTP_UNPROCESSABLE_ENTITY);
+            }
+        }
+        $display = $includeFields || $settings ? $this->fieldDisplay->read($project->getId(), $user->getId()) : null;
+        if ($settings) {
+            $config = $this->selection->normalize($settings, $board['sections'], $display['definitions']);
+            if (null === $config) {
+                return $this->error('invalid_board_selection', Response::HTTP_UNPROCESSABLE_ENTITY);
+            }
+        }
+        $fields = [];
+        if ($includeFields || isset($config)) {
             $taskIds = array_column(array_merge(...array_column($board['sections'], 'tasks')), 'id');
             $fields = $this->taskFields->read($taskIds, $user->getId());
+        }
+        if (isset($config)) {
+            $board = $this->selection->apply($board, $config, $fields);
+        }
+        if ($includeFields) {
             foreach ($board['sections'] as &$section) {
                 foreach ($section['tasks'] as &$task) {
                     $task['fields'] = $fields[$task['id']] ?? [];
@@ -50,10 +86,95 @@ final class BoardController
                 unset($task);
             }
             unset($section);
-            $board['fieldDisplay'] = $this->fieldDisplay->read($project->getId(), $user->getId());
+            $board['fieldDisplay'] = $display;
+        }
+        if (isset($saved)) {
+            $board['savedView'] = $saved;
         }
 
         return $this->respond($board);
+    }
+
+    #[Route('/views', methods: ['GET'])]
+    public function views(#[CurrentUser] ?User $user, string $id): JsonResponse
+    {
+        $project = $this->resolveProject($user, $id);
+        if ($project instanceof JsonResponse) {
+            return $project;
+        }
+
+        return $this->respond($this->savedViews->list($project->getId(), $user->getId()));
+    }
+
+    #[Route('/views', methods: ['POST'])]
+    public function saveView(#[CurrentUser] ?User $user, string $id, Request $request): JsonResponse
+    {
+        $project = $this->resolveProject($user, $id, $request);
+        if ($project instanceof JsonResponse) {
+            return $project;
+        }
+        $input = json_decode($request->getContent());
+        $name = is_string($input->name ?? null) ? trim($input->name) : '';
+        $shared = $input instanceof \stdClass && property_exists($input, 'shared') ? $input->shared : false;
+        if (!$input instanceof \stdClass || array_diff(array_keys(get_object_vars($input)), ['name', 'config', 'shared'])
+            || !is_bool($shared) || !(($input->config ?? null) instanceof \stdClass)
+            || str_contains($name, "\0") || 1 !== preg_match('/[^\s\p{Z}]/u', $name) || mb_strlen($name, 'UTF-8') > 100) {
+            return $this->error('invalid_saved_view', Response::HTTP_UNPROCESSABLE_ENTITY);
+        }
+        $projectId = $project->getId();
+        $sections = $this->boards->read($projectId)['sections'];
+        $definitions = $this->fieldDisplay->read($projectId, $user->getId())['definitions'];
+        $config = $this->selection->normalize(get_object_vars($input->config), $sections, $definitions, saving: true);
+        if (null === $config) {
+            return $this->error('invalid_saved_view', Response::HTTP_UNPROCESSABLE_ENTITY);
+        }
+        $saved = $this->savedViews->create($projectId, $user->getId(), $user->getUserIdentifier(), $name, $shared, $config);
+
+        return match ($saved) {
+            'project_not_found' => $this->error($saved, Response::HTTP_NOT_FOUND),
+            'saved_view_name_taken' => $this->error($saved, Response::HTTP_CONFLICT),
+            default => $this->respond($saved, Response::HTTP_CREATED),
+        };
+    }
+
+    #[Route('/views/{viewId}', requirements: ['viewId' => '\d+'], methods: ['PATCH'])]
+    public function shareView(#[CurrentUser] ?User $user, string $id, string $viewId, Request $request): JsonResponse
+    {
+        $project = $this->resolveProject($user, $id, $request);
+        if ($project instanceof JsonResponse) {
+            return $project;
+        }
+        $input = json_decode($request->getContent());
+        if (!$input instanceof \stdClass || ['shared'] !== array_keys(get_object_vars($input)) || !is_bool($input->shared)) {
+            return $this->error('invalid_saved_view', Response::HTTP_UNPROCESSABLE_ENTITY);
+        }
+        $viewId = $this->positiveId($viewId);
+        $view = null === $viewId ? null : $this->savedViews->share($project->getId(), $user->getId(), $user->getUserIdentifier(), $viewId, $input->shared);
+
+        return $this->found($view, 'saved_view_not_found');
+    }
+
+    private function findSavedView(int $projectId, int $accountId, array $reference): array|JsonResponse
+    {
+        $views = $this->savedViews->list($projectId, $accountId);
+        if (isset($reference['savedViewId'])) {
+            $id = $this->positiveId($reference['savedViewId']);
+            foreach ($views as $view) {
+                if ($view['id'] === $id) {
+                    return $view;
+                }
+            }
+        } else {
+            $matches = array_values(array_filter($views, fn (array $view): bool => $view['name'] === $reference['savedView']));
+            if (count($matches) > 1 && !$matches[0]['owned']) {
+                return $this->error('ambiguous_saved_view', Response::HTTP_CONFLICT);
+            }
+            if ($matches) {
+                return $matches[0];
+            }
+        }
+
+        return $this->error('saved_view_not_found', Response::HTTP_NOT_FOUND);
     }
 
     #[Route('/board/fields/{view}', requirements: ['view' => 'board|list'], methods: ['PATCH'])]

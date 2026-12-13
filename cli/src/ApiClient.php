@@ -56,6 +56,9 @@ final class ApiClient
                 'project_section_not_found' => 'Раздел проектов недоступен для этого действия.',
                 'invalid_comment' => 'Передайте непустой текст комментария.',
                 'invalid_comment_source' => 'Для --source укажите api или ai.',
+                'invalid_board_selection' => 'Проверьте параметры поиска, фильтров и сортировки.',
+                'saved_view_not_found' => 'Сохранённое представление недоступно.',
+                'ambiguous_saved_view' => 'Найдено несколько представлений с этим именем. Укажите --saved-view-id.',
                 default => sprintf('API вернул HTTP %d.', $status),
             };
             throw new RuntimeException($message);

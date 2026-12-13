@@ -5,18 +5,21 @@ import TaskFieldPreview from './TaskFieldPreview.vue'
 import type { BoardSection, BoardTask } from './projectApi'
 import { fieldDisplayValue, orderedFilledFields } from './taskFieldDisplay'
 
-const props = defineProps<{ sections: BoardSection[]; selectedId?: number; disabled: boolean; fieldKeys?: readonly string[] }>()
+const props = defineProps<{ sections: BoardSection[]; selectedId?: number; disabled: boolean; fieldKeys?: readonly string[]; taskOrder?: number[] }>()
 const emit = defineEmits<{ open: [taskId: number]; action: [action: TaskMenuAction, taskId: number] }>()
 
-const rows = computed(() => props.sections
-  .flatMap((section) => section.tasks.map((task) => ({
+const rows = computed(() => {
+  const rows = props.sections.flatMap((section) => section.tasks.map((task) => ({
     task, sectionName: section.name,
     deadline: props.fieldKeys === undefined ? deadlineValue(task) : '',
     fields: props.fieldKeys === undefined
       ? task.fields?.filter(field => field.key !== 'deadline' && field.value !== null) ?? []
       : orderedFilledFields(task.fields, props.fieldKeys),
   })))
-  .sort((a, b) => a.task.id - b.task.id))
+  if (!props.taskOrder) return rows.sort((a, b) => a.task.id - b.task.id)
+  const byId = new Map(rows.map(row => [row.task.id, row]))
+  return props.taskOrder.flatMap(id => byId.get(id) ?? [])
+})
 
 function deadlineValue(task: BoardTask) {
   const field = task.fields?.find(item => item.key === 'deadline')

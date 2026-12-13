@@ -9,6 +9,7 @@ enableAutoUnmount(afterEach)
 afterEach(() => {
   vi.unstubAllGlobals()
   localStorage.clear()
+  window.history.replaceState(null, '')
 })
 
 const project = { id: 42, ownerId: 7, name: 'Проект', description: '' }
@@ -85,6 +86,37 @@ it('lists the same tasks by numeric ID without rereading or reordering the board
   await wrapper.get('button[aria-controls="project-kanban"]').trigger('click')
   expect(wrapper.findAll('#project-kanban .task-id').map((key) => key.text())).toEqual(['ST-10', 'ST-2', 'ID 7'])
   expect(fetch).not.toHaveBeenCalled()
+})
+
+it('restores the ordinary layout for the same history entry, project and account', async () => {
+  const other = { ...project, id: 43 }
+  vi.stubGlobal('fetch', vi.fn(async (url: string) => {
+    if (url === '/api/projects') return Response.json([project, other])
+    if (url === '/api/project-sections') return Response.json([])
+    if (url === '/api/projects/42') return Response.json(project)
+    if (url === '/api/projects/43') return Response.json(other)
+    if (url.endsWith('/board?include=fields')) return Response.json(board([first]))
+    throw new Error('Unexpected request to ' + url)
+  }))
+  const mountBoard = async (projectId: string, userId: number) => {
+    const wrapper = mount(BoardPage, { props: { projectId, userId } })
+    await flushPromises()
+    return wrapper
+  }
+  const listButton = 'button[aria-controls="project-task-list"]'
+  const initial = await mountBoard('42', 7)
+  await initial.get(listButton).trigger('click')
+  initial.unmount()
+
+  const restored = await mountBoard('42', 7)
+  expect(restored.get(listButton).attributes('aria-pressed')).toBe('true')
+  for (const [projectId, userId] of [['43', 7], ['42', 13]] as const) {
+    const isolated = await mountBoard(projectId, userId)
+    expect(isolated.get(listButton).attributes('aria-pressed')).toBe('false')
+  }
+  window.history.pushState(null, '')
+  const freshEntry = await mountBoard('42', 7)
+  expect(freshEntry.get(listButton).attributes('aria-pressed')).toBe('false')
 })
 
 it('keeps task and column drafts while switching views and restores focus in the current view', async () => {

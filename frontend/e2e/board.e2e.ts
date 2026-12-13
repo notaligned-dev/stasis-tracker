@@ -61,6 +61,287 @@ async function selectCardAction(card: Locator, name: string) {
   await card.getByRole('menuitem', { name, exact: true }).click()
 }
 
+test('поиск, фильтры и именованные представления согласованы в вебе и CLI', async ({ browser, page }) => {
+  test.setTimeout(120_000)
+  const project = cli<Project>('projects:create', 'Проверка представлений', '--code=SV')
+  const other = cli<Project>('projects:create', 'Другая доска представлений', '--code=SVX')
+  const path = '/projects/' + project.id + '/board'
+  const [todo, working] = cli<ProjectBoard>('projects:board', project.id).sections
+  const [otherColumn] = cli<ProjectBoard>('projects:board', other.id).sections
+  const reviewer = cli<TaskFieldDefinition>('projects:field-create', project.id, 'text', 'Проверяющий')
+  const run = cli<TaskFieldDefinition>('projects:field-create', project.id, 'date', 'Дата прогона')
+  const pause = cli<BoardTask>('tasks:create', project.id, working.id, 'Проверить паузу', '--description=Кнопки геймпада')
+  const menu = cli<BoardTask>('tasks:create', project.id, working.id, 'Проверить меню', '--description=Навигация геймпадом')
+  const early = cli<BoardTask>('tasks:create', project.id, working.id, 'Проверить масштаб', '--description=Интерфейс геймпада')
+  const decoy = cli<BoardTask>('tasks:create', project.id, todo.id, 'Черновой билд', '--description=Внутренний номер ' + pause.id)
+  cli('tasks:place', project.id, menu.id, other.id, otherColumn.id)
+  for (const [task, due, date] of [[pause, '2026-12-23', '2026-12-19'], [menu, '2026-12-20', '2026-12-18'], [early, '2026-12-21', '2026-12-15']] as const) {
+    cli('tasks:field-set', task.id, 'deadline', due)
+    cli('tasks:field-set', task.id, reviewer.key, 'Илья Серов')
+    cli('tasks:field-set', task.id, run.key, date)
+  }
+  const memberCli = cliClient(process.env.STASIS_E2E_MEMBER_TOKEN)
+  const ordinaryBoard = cli<ProjectBoard>('projects:board', project.id)
+  const values = cli<TaskField[]>('tasks:fields', menu.id)
+  const input = (target: Page) => target.getByRole('textbox', { name: 'Поиск по названию, описанию или ID' })
+  const filters = (target: Page) => target.getByRole('button', { name: /^Фильтры/ })
+  const dialog = (target: Page, name: string) => target.getByRole('dialog', { name, exact: true })
+  const rows = (target: Page) => target.locator('#project-task-list .task-list-title')
+  const cliOrder = (...args: string[]) => cli<ProjectBoard>('projects:board', project.id, ...args).taskOrder
+  await signIn(page, 'board-owner', path)
+  await expect(input(page)).toHaveAttribute('placeholder', 'Название, описание или ID')
+  for (const [query, expected] of [[String(pause.id), [pause]], ['sv-' + menu.id, [menu]], ['ГЕЙМП', [pause, menu, early]],
+    ['гЕйМп пАуЗ', [pause]], ['МЕНЮ', [menu]]] as const) {
+    await input(page).fill(query)
+    await expect(page.locator('#project-kanban .task-card h4')).toHaveText(expected.map(task => task.name))
+    expect(cliOrder('--query=' + query)).toEqual(expected.map(task => task.id))
+  }
+  expect(cliOrder('--query=' + pause.id)).not.toContain(decoy.id)
+  await page.getByRole('button', { name: 'Список', exact: true }).click()
+  await input(page).clear()
+  await page.getByRole('button', { name: 'Поля', exact: true }).click()
+  const fields = dialog(page, 'Поля в списке')
+  await fields.getByRole('button', { name: 'Поднять «Дата прогона»' }).click()
+  await fields.getByRole('button', { name: 'Поднять «Дата прогона»' }).click()
+  await fields.getByRole('button', { name: 'Поднять «Проверяющий»' }).click()
+  await fields.getByRole('button', { name: 'Сохранить', exact: true }).click()
+  await expect(fields).toBeHidden()
+  await input(page).fill('ГеЙМ ПРОВЕР')
+  await expect(input(page)).toHaveValue('ГеЙМ ПРОВЕР')
+  await expect(rows(page)).toHaveText([pause.name, menu.name, early.name])
+  await filters(page).click()
+  const compose = dialog(page, 'Фильтры и сортировка')
+  const definition = [
+    ['section', 'is', String(working.id)], ['deadline', 'on-or-before', '2026-12-24'],
+    [reviewer.key, 'contains', 'ИЛЬ'], [run.key, 'on-or-after', '2026-12-17'],
+  ]
+  for (const [index, [field, op, value]] of definition.entries()) {
+    const position = index + 1
+    await compose.getByRole('button', { name: /Добавить условие/ }).click()
+    await compose.getByLabel('Поле условия ' + position).selectOption(field)
+    await compose.getByLabel('Оператор условия ' + position).selectOption(op)
+    const control = compose.getByLabel('Значение условия ' + position)
+    if (field === 'section') await control.selectOption(value)
+    else await control.fill(value)
+  }
+  await compose.getByLabel('Сортировка').selectOption('deadline-asc')
+  await compose.getByRole('button', { name: 'Применить' }).click()
+  await expect(rows(page)).toHaveText([menu.name, pause.name])
+  expect(cliOrder('--query=ГеЙМ ПРОВЕР', '--layout=list', '--sort=deadline-asc',
+    ...definition.map(items => '--filter=' + items.join(':')))).toEqual([menu.id, pause.id])
+  await page.getByRole('button', { name: /Сохранить вид/ }).click()
+  const save = dialog(page, 'Сохранить представление')
+  await save.getByLabel('Название').fill('Прогон на этой неделе')
+  await expect(save.getByRole('checkbox')).not.toBeChecked()
+  await save.getByRole('button', { name: 'Сохранить', exact: true }).click()
+  await expect(page.getByRole('button', { name: 'Прогон на этой неделе' })).toBeVisible()
+  await page.reload()
+  await page.getByRole('button', { name: 'Представления', exact: true }).click()
+  await dialog(page, 'Представления').getByRole('searchbox').fill('этой неделе')
+  await dialog(page, 'Представления').getByRole('button', { name: /Прогон на этой неделе/ }).click()
+  await expect(input(page)).toHaveValue('ГеЙМ ПРОВЕР')
+  await expect(rows(page)).toHaveText([menu.name, pause.name])
+  await expect(page.locator('#project-task-list .task-list-row').first()).toContainText(/Дата прогона.*Проверяющий.*Срок/s)
+  expect(cliOrder('--saved-view=Прогон на этой неделе')).toEqual([menu.id, pause.id])
+
+  const narrow = await browser.newContext({ viewport: { width: 390, height: 844 }, colorScheme: 'light', baseURL: process.env.STASIS_E2E_URL })
+  const membership = cli<ProjectMember>('projects:members:add', project.id, 'board-member')
+  let revoked = false
+  try {
+    const member = await narrow.newPage()
+    await signIn(member, 'board-member', path)
+    await member.getByRole('button', { name: 'Представления', exact: true }).click()
+    await dialog(member, 'Представления').getByRole('searchbox').fill('Прогон')
+    await expect(dialog(member, 'Представления')).toContainText('Представления не найдены')
+    expect(() => memberCli('projects:board', project.id, '--saved-view=Прогон на этой неделе')).toThrow('недоступно')
+    await dialog(member, 'Представления').getByRole('button', { name: 'Закрыть' }).click()
+    await page.getByRole('button', { name: 'Прогон на этой неделе', exact: true }).click()
+    await dialog(page, 'Представления').getByRole('button', { name: 'Доступ…', exact: true }).click()
+    await dialog(page, 'Доступ к представлению').getByRole('checkbox').check()
+    await dialog(page, 'Доступ к представлению').getByRole('button', { name: 'Сохранить', exact: true }).click()
+    await expect(dialog(page, 'Доступ к представлению')).toBeHidden()
+    await member.getByRole('button', { name: 'Представления', exact: true }).click()
+    await dialog(member, 'Представления').getByRole('button', { name: /Прогон на этой неделе/ }).click()
+    await expect(rows(member)).toHaveText([menu.name, pause.name])
+    expect(memberCli<ProjectBoard>('projects:board', project.id, '--saved-view=Прогон на этой неделе').taskOrder).toEqual([menu.id, pause.id])
+    expect(await member.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(390)
+    await filters(member).click()
+    const mobilePanel = dialog(member, 'Фильтры и сортировка')
+    await expect(mobilePanel.getByRole('button', { name: 'Применить' })).toBeInViewport()
+    await mobilePanel.getByLabel('Сортировка').selectOption('deadline-desc')
+    await mobilePanel.getByRole('button', { name: 'Применить' }).click()
+    await expect(rows(member)).toHaveText([pause.name, menu.name])
+    await member.getByRole('button', { name: /Сохранить копию/ }).click()
+    const copy = dialog(member, 'Сохранить представление')
+    await copy.getByLabel('Название').fill('Моя копия')
+    await expect(copy.getByRole('checkbox')).not.toBeChecked()
+    await copy.getByRole('button', { name: 'Сохранить', exact: true }).click()
+    await expect(member.getByRole('button', { name: 'Моя копия' })).toBeVisible()
+    expect(memberCli<ProjectBoard>('projects:board', project.id, '--saved-view=Моя копия').taskOrder).toEqual([pause.id, menu.id])
+    expect(cliOrder('--saved-view=Прогон на этой неделе')).toEqual([menu.id, pause.id])
+    await input(member).fill('неизвестный термин')
+    await expect(member.getByRole('heading', { name: 'Задачи не найдены' })).toBeVisible()
+    await member.locator('.selection-empty').getByRole('button', { name: 'Сбросить поиск и фильтры' }).click()
+    await expect(input(member)).toHaveValue('')
+    await expect(rows(member)).toHaveCount(4)
+    await member.getByRole('button', { name: 'Моя копия', exact: true }).click()
+    await dialog(member, 'Представления').getByRole('button', { name: /Обычный вид/ }).click()
+    await expect(member.getByRole('button', { name: 'Доска', exact: true })).toHaveAttribute('aria-pressed', 'true')
+    expect(cli<ProjectBoard>('projects:board', project.id)).toEqual(ordinaryBoard)
+    expect(cli<TaskField[]>('tasks:fields', menu.id)).toEqual(values)
+    expect(cli<ProjectBoard>('projects:board', other.id, '--query=svx-' + menu.id).taskOrder).toEqual([menu.id])
+    expect(cli<ProjectBoard>('projects:board', other.id, '--query=sv-' + menu.id).taskOrder).toEqual([])
+    cli('projects:members:remove', project.id, membership.id)
+    revoked = true
+    await member.reload()
+    await expect(member.getByText('Проект недоступен.')).toBeVisible()
+    expect(() => memberCli('projects:board', project.id, '--saved-view=Моя копия')).toThrow('HTTP 404')
+  } finally {
+    await narrow.close()
+    if (!revoked) cli('projects:members:remove', project.id, membership.id)
+  }
+})
+
+test('именованный исходный список сохраняет срок отдельно и поля общей задачи', async ({ browser, page }) => {
+  test.setTimeout(120_000)
+  const project = cli<Project>('projects:create', 'Исходный список представления', '--code=SVL')
+  const other = cli<Project>('projects:create', 'Другая доска исходного списка', '--code=SVY')
+  const path = '/projects/' + project.id + '/board'
+  const [todo] = cli<ProjectBoard>('projects:board', project.id).sections
+  const [otherColumn] = cli<ProjectBoard>('projects:board', other.id).sections
+  const shared = cli<BoardTask>('tasks:create', project.id, todo.id, 'Общая задача исходного списка')
+  const hidden = cli<BoardTask>('tasks:create', other.id, otherColumn.id, 'Задача только на закрытой доске')
+  cli('tasks:place', project.id, shared.id, other.id, otherColumn.id)
+  const local = cli<TaskFieldDefinition>('projects:field-create', project.id, 'text', 'Проверяющий списка')
+  const remote = cli<TaskFieldDefinition>('projects:field-create', other.id, 'text', 'Поле второй доски')
+  cli('tasks:field-set', shared.id, 'deadline', '2026-12-24')
+  cli('tasks:field-set', shared.id, local.key, 'Анна Волкова')
+  cli('tasks:field-set', shared.id, remote.key, 'Значение второй доски')
+
+  const viewName = 'Исходный вид списка'
+  const copyName = 'Копия исходного списка'
+  const emptyName = 'Список со скрытыми полями'
+  const memberCli = cliClient(process.env.STASIS_E2E_MEMBER_TOKEN)
+  const list = (target: Page) => target.locator('#project-task-list')
+  const row = (target: Page) => list(target).locator('.task-list-row').filter({ hasText: shared.name })
+  const chooser = (target: Page) => target.getByRole('dialog', { name: 'Представления', exact: true })
+  const save = async (target: Page, name: string, action: string) => {
+    await chooser(target).getByRole('button', { name: action, exact: true }).click()
+    const form = target.getByRole('dialog', { name: 'Сохранить представление' })
+    await form.getByLabel('Название').fill(name)
+    await expect(form.getByRole('checkbox')).not.toBeChecked()
+    await form.getByRole('button', { name: 'Сохранить', exact: true }).click()
+    await expect(target.getByRole('button', { name, exact: true })).toBeVisible()
+  }
+  const open = async (target: Page, name: RegExp, current = 'Представления') => {
+    await target.getByRole('button', { name: current, exact: true }).click()
+    await chooser(target).getByRole('button', { name }).click()
+    await expect(chooser(target)).toBeHidden()
+  }
+  const expectDefault = async (target: Page) => {
+    await expect(row(target)).toBeVisible()
+    await expect(row(target).locator('dt')).toHaveText([local.name, remote.name])
+    await expect(row(target).locator('dd')).toHaveText(['Анна Волкова', 'Значение второй доски'])
+    await expect(row(target).locator('.task-list-deadline')).toContainText('24.12.2026')
+    await expect(list(target).locator('.task-list-title')).toHaveText([shared.name])
+  }
+  const expectPersonalList = async (target: Page) => {
+    await expect(target.getByRole('button', { name: 'Список', exact: true })).toHaveAttribute('aria-pressed', 'true')
+    await expect(row(target)).toBeVisible()
+    await expect(row(target).locator('dt')).toHaveText([local.name])
+    await expect(row(target).locator('.task-list-deadline')).toHaveCount(0)
+  }
+
+  await signIn(page, 'board-owner', path)
+  await page.getByRole('button', { name: 'Список', exact: true }).click()
+  await expectDefault(page)
+  await page.getByRole('button', { name: 'Представления', exact: true }).click()
+  await save(page, viewName, 'Сохранить как новое…')
+  await expectDefault(page)
+  await page.reload()
+  await open(page, /^Исходный вид списка/)
+  await expectDefault(page)
+  expect(cli<ProjectBoard>('projects:board', project.id, '--saved-view=' + viewName).taskOrder).toEqual([shared.id])
+
+  const narrow = await browser.newContext({ viewport: { width: 390, height: 844 }, baseURL: process.env.STASIS_E2E_URL })
+  const membership = cli<ProjectMember>('projects:members:add', project.id, 'board-member')
+  try {
+    const member = await narrow.newPage()
+    await signIn(member, 'board-member', path)
+    await member.getByRole('button', { name: 'Список', exact: true }).click()
+    await member.getByRole('button', { name: 'Поля', exact: true }).click()
+    const memberFields = member.getByRole('dialog', { name: 'Поля в списке' })
+    await memberFields.getByRole('checkbox', { name: 'Срок', exact: true }).uncheck()
+    await memberFields.getByRole('button', { name: 'Сохранить', exact: true }).click()
+    await expectPersonalList(member)
+    expect(() => memberCli('projects:board', project.id, '--saved-view=' + viewName)).toThrow('недоступно')
+    expect(() => memberCli('projects:board', other.id)).toThrow('HTTP 404')
+
+    await page.getByRole('button', { name: viewName, exact: true }).click()
+    await chooser(page).getByRole('button', { name: 'Доступ…', exact: true }).click()
+    const sharing = page.getByRole('dialog', { name: 'Доступ к представлению' })
+    await sharing.getByRole('checkbox').check()
+    await sharing.getByRole('button', { name: 'Сохранить', exact: true }).click()
+    await expect(sharing).toBeHidden()
+
+    await open(member, /^Исходный вид списка/)
+    await expectDefault(member)
+    expect(memberCli<ProjectBoard>('projects:board', project.id, '--saved-view=' + viewName).taskOrder).toEqual([shared.id])
+    await member.getByRole('button', { name: viewName, exact: true }).click()
+    await save(member, copyName, 'Сохранить копию…')
+    await expectDefault(member)
+    await open(member, /^Обычный вид/, copyName)
+    await expectPersonalList(member)
+    await open(member, /^Копия исходного списка/)
+    await expectDefault(member)
+    await member.reload()
+    await open(member, /^Копия исходного списка/)
+    await expectDefault(member)
+    expect(memberCli<ProjectBoard>('projects:board', project.id, '--saved-view=' + copyName).taskOrder).toEqual([shared.id])
+    expect(() => cli('projects:board', project.id, '--saved-view=' + copyName)).toThrow('недоступно')
+    expect(await member.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(390)
+    await open(member, /^Обычный вид/, copyName)
+    await expectPersonalList(member)
+
+    await member.getByRole('button', { name: 'Доска', exact: true }).click()
+    const expectPersonalBoard = async () => {
+      await expect(member.getByRole('button', { name: 'Доска', exact: true })).toHaveAttribute('aria-pressed', 'true')
+      await expect(member.locator('#project-kanban .task-card').filter({ hasText: shared.name })).toBeVisible()
+    }
+    await open(member, /^Копия исходного списка/)
+    await expectDefault(member)
+    await open(member, /^Обычный вид/, copyName)
+    await expectPersonalBoard()
+    await open(member, /^Копия исходного списка/)
+    await expectDefault(member)
+    await member.reload()
+    await open(member, /^Копия исходного списка/)
+    await expectDefault(member)
+    await open(member, /^Обычный вид/, copyName)
+    await expectPersonalBoard()
+    await expectDefault(page)
+
+    await page.getByRole('button', { name: 'Поля', exact: true }).click()
+    const fields = page.getByRole('dialog', { name: 'Поля в списке' })
+    await fields.getByRole('checkbox', { name: 'Срок', exact: true }).uncheck()
+    await fields.getByRole('checkbox', { name: local.name, exact: true }).uncheck()
+    await fields.getByRole('button', { name: 'Сохранить', exact: true }).click()
+    await expect(row(page).locator('dt')).toHaveCount(0)
+    await expect(row(page).locator('.task-list-deadline')).toHaveCount(0)
+    await page.getByRole('button', { name: viewName, exact: true }).click()
+    await save(page, emptyName, 'Сохранить как новое…')
+    await page.reload()
+    await open(page, /^Список со скрытыми полями/)
+    await expect(row(page).locator('dt')).toHaveCount(0)
+    await expect(row(page).locator('.task-list-deadline')).toHaveCount(0)
+    expect(cli<ProjectBoard>('projects:board', project.id, '--saved-view=' + emptyName).taskOrder).toEqual([shared.id])
+    expect(cli<ProjectBoard>('projects:board', project.id).sections.flatMap(section => section.tasks).map(task => task.id)).not.toContain(hidden.id)
+  } finally {
+    await narrow.close()
+    cli('projects:members:remove', project.id, membership.id)
+  }
+})
+
 test('поля проекта и общие значения задачи работают в вебе и CLI', async ({ browser, page }) => {
   test.setTimeout(90_000)
   const source = cli<Project>('projects:create', 'Поля задач · проект')
@@ -198,7 +479,7 @@ test('поля проекта и общие значения задачи раб
     await expect(sharedInput).toHaveValue('Выполнено')
     await member.getByRole('button', { name: 'Очистить: ' + sharedEmptyField.name }).click()
     await expect(sharedInput).toHaveValue('')
-    expect(memberCli<TaskField[]>('tasks:fields', shared.id)).toContainEqual({ ...sharedEmptyField, value: null })
+    await expect.poll(() => memberCli<TaskField[]>('tasks:fields', shared.id)).toContainEqual({ ...sharedEmptyField, value: null })
     memberCli('tasks:field-set', shared.id, sharedEmptyField.key, 'На проверке')
     await member.goto(sourcePath + '/board')
     await member.getByRole('button', { name: 'Список', exact: true }).click()
@@ -1194,7 +1475,7 @@ test('черновики переживают переключение, закр
   const [todo, doing] = cli<ProjectBoard>('projects:board', source.id).sections
   const [sharedColumn] = cli<ProjectBoard>('projects:board', target.id).sections
   const first = cli<BoardTask>('tasks:create', source.id, todo.id, 'Задача A', '--description=Текст на сервере')
-  // Put both titles above the overlay so the draft scenario can switch cards by click.
+  // Keep the cards at the top of adjacent columns for switching with the panel open.
   const second = cli<BoardTask>('tasks:create', source.id, doing.id, 'Задача B', '--description=Описание B')
   cli<BoardTask>('tasks:place', source.id, first.id, target.id, sharedColumn.id)
   const path = '/projects/' + source.id + '/board'
@@ -1208,6 +1489,13 @@ test('черновики переживают переключение, закр
   const save = panel.getByRole('button', { name: 'Сохранить задачу' })
   const cancel = panel.getByRole('button', { name: 'Отмена' })
   const close = panel.getByRole('button', { name: 'Закрыть' })
+  async function showAbovePanel(task: BoardTask) {
+    const panelTop = (await panel.boundingBox())!.y
+    await title(task).evaluate((element, top) => {
+      const board = element.closest<HTMLElement>('.board')!
+      board.scrollTop += Math.max(0, element.getBoundingClientRect().bottom - top + 16)
+    }, panelTop)
+  }
 
   await page.setViewportSize({ width: 390, height: 844 })
   await signIn(page, 'board-owner', path)
@@ -1218,6 +1506,7 @@ test('черновики переживают переключение, закр
   await close.focus()
   await page.keyboard.press('Shift+Tab')
   await expect(page.locator('.board :focus')).toHaveCount(1)
+  await showAbovePanel(second)
   await title(second).click()
   await edit.click()
   await expect(description).toHaveValue(second.description)
@@ -1253,6 +1542,7 @@ test('черновики переживают переключение, закр
   await cancel.click()
   await edit.click()
   await expect(description).toHaveValue(second.description)
+  await showAbovePanel({ ...first, name: newName })
   await title({ ...first, name: newName }).click()
   await edit.click()
   await expect(save).toBeDisabled()

@@ -1027,6 +1027,115 @@ final class ProjectTest extends WebTestCase
         $this->request('PATCH', $list, 404, $hidden, $member);
     }
 
+    public function testBoardSearchAndSavedViewsRespectProjectAndPersonalSettings(): void
+    {
+        [, , $token] = $this->createAccount();
+        [, $login, $memberToken] = $this->createAccount();
+        $owner = ['HTTP_AUTHORIZATION' => 'Bearer '.$token];
+        $member = ['HTTP_AUTHORIZATION' => 'Bearer '.$memberToken];
+        $project = $this->request('POST', self::COLLECTION, 201, ['name' => 'Проверка', 'code' => 'QA'], $owner);
+        $this->projectIds[] = $project['id'];
+        $path = self::COLLECTION.'/'.$project['id'];
+        $other = $this->createProjectForBoard($owner);
+        $memberId = $this->request('POST', $path.'/members', 200, ['login' => $login], $owner)['id'];
+        $sections = $this->request('GET', $path.'/board', 200, headers: $owner)['sections'];
+        $target = $this->request('GET', $other.'/board', 200, headers: $owner)['sections'][0]['id'];
+        $work = $sections[1]['id'];
+        $reviewer = $this->request('POST', $path.'/task-fields', 201, ['name' => 'Проверяющий', 'type' => 'text'], $owner)['key'];
+        $run = $this->request('POST', $path.'/task-fields', 201, ['name' => 'Дата прогона', 'type' => 'date'], $owner)['key'];
+        $foreign = $this->request('POST', $other.'/task-fields', 201, ['name' => 'Чужое поле', 'type' => 'text'], $owner)['key'];
+        $first = $this->request('POST', $path.'/tasks', 201, [
+            'sectionId' => $work, 'name' => 'Проверить паузу', 'description' => 'Переключение с геймпада',
+        ], $owner)['id'];
+        $this->taskIds[] = $first;
+        $second = $this->request('POST', $path.'/tasks', 201, [
+            'sectionId' => $work, 'name' => 'Проверить меню', 'description' => 'Кнопки геймпада',
+        ], $owner)['id'];
+        $this->taskIds[] = $second;
+        $decoy = $this->request('POST', $path.'/tasks', 201, [
+            'sectionId' => $sections[0]['id'], 'name' => 'Сборка', 'description' => 'Номер '.$first,
+        ], $owner)['id'];
+        $this->taskIds[] = $decoy;
+        $this->request('POST', $path.'/tasks/'.$second.'/placements', 201, ['targetProjectId' => (int) basename($other), 'sectionId' => $target], $owner);
+        foreach ([$first => '2026-12-23', $second => '2026-12-20'] as $task => $due) {
+            foreach (['deadline' => $due, $reviewer => 'Илья Серов', $run => '2026-12-18'] as $key => $value) {
+                $this->request('PATCH', "/api/tasks/$task/fields/$key", 200, ['value' => $value], $owner);
+            }
+        }
+        $this->request('PATCH', "/api/tasks/$second/fields/$foreign", 200, ['value' => 'Заполнено на второй доске'], $owner);
+        $original = $this->request('GET', $path.'/board?include=fields', 200, headers: $owner);
+        $query = fn (array $params): string => $path.'/board?'.http_build_query($params, '', '&', PHP_QUERY_RFC3986);
+        foreach (['ПАУЗ' => [$first], 'ГЕЙМП' => [$first, $second], 'ГеЙмП пауЗ' => [$first],
+            (string) $first => [$first], 'qa-'.$second => [$second], 'нет совпадений' => []] as $term => $expected) {
+            $result = $this->request('GET', $query(['query' => (string) $term, 'layout' => 'list']), 200, headers: $owner);
+            self::assertSame($expected, $result['taskOrder']);
+        }
+        $filters = [
+            ['field' => 'section', 'op' => 'is', 'value' => $work],
+            ['field' => 'deadline', 'op' => 'on-or-before', 'value' => '2026-12-24'],
+            ['field' => $reviewer, 'op' => 'contains', 'value' => 'ИЛЬ'],
+            ['field' => $run, 'op' => 'on-or-after', 'value' => '2026-12-17'],
+        ];
+        $config = ['layout' => 'list', 'query' => 'ПРОВЕР гейм', 'sort' => 'deadline-asc', 'filters' => $filters,
+            'fieldKeys' => [$run, $reviewer, 'deadline']];
+        $invalid = [['field' => $foreign, 'op' => 'contains', 'value' => 'x']];
+        $this->request('GET', $query(['filters' => json_encode($invalid)]), 422, headers: $owner);
+        $this->request('GET', $query(['filters' => json_encode([['field' => 'deadline', 'op' => 'is', 'value' => '2026-02-31']])]), 422, headers: $owner);
+        $saved = $this->request('POST', $path.'/views', 201, ['name' => 'Прогон', 'config' => $config], $owner);
+        self::assertFalse($saved['shared']);
+        self::assertSame([], $this->request('GET', $path.'/views', 200, headers: $member));
+        $byName = $query(['savedView' => 'Прогон']);
+        $this->request('GET', $byName, 404, headers: $member);
+        $this->request('GET', $other.'/board?savedViewId='.$saved['id'], 404, headers: $owner);
+        $opened = $this->request('GET', $byName, 200, headers: $owner);
+        self::assertSame([$second, $first], $opened['taskOrder']);
+        self::assertEquals($config, $opened['savedView']['config']);
+        $this->request('PATCH', $path.'/views/'.$saved['id'], 404, ['shared' => true], $member);
+        $this->request('PATCH', $path.'/views/'.$saved['id'], 200, ['shared' => true], $owner);
+        $shared = $this->request('GET', $byName, 200, headers: $member);
+        self::assertSame($opened['taskOrder'], $shared['taskOrder']);
+        self::assertFalse($shared['savedView']['owned']);
+        $copy = $this->request('POST', $path.'/views', 201, [
+            'name' => 'Прогон', 'config' => array_replace($config, ['sort' => 'deadline-desc']),
+        ], $member);
+        self::assertFalse($copy['shared']);
+        self::assertSame([$first, $second], $this->request('GET', $byName, 200, headers: $member)['taskOrder']);
+        self::assertSame($opened['taskOrder'], $this->request('GET', $byName, 200, headers: $owner)['taskOrder']);
+        self::assertSame($original, $this->request('GET', $path.'/board?include=fields', 200, headers: $owner));
+
+        $defaultConfig = ['layout' => 'list', 'query' => 'qa-'.$second, 'fieldKeys' => null];
+        foreach ([
+            ['layout' => 'board', 'fieldKeys' => null],
+            ['layout' => 'list', 'fieldKeys' => [$foreign]],
+            ['layout' => 'list'],
+        ] as $invalidConfig) {
+            $this->request('POST', $path.'/views', 422, ['name' => 'Недопустимый вид', 'config' => $invalidConfig], $owner);
+        }
+        $personalFields = ['keys' => [$reviewer]];
+        $this->request('PATCH', $path.'/board/fields/list', 200, $personalFields, $member);
+        $default = $this->request('POST', $path.'/views', 201, ['name' => 'Исходный список', 'shared' => true, 'config' => $defaultConfig], $owner);
+        $this->request('GET', $other.'/board?savedViewId='.$default['id'], 404, headers: $member);
+        $pathToDefault = $query(['include' => 'fields', 'savedViewId' => $default['id']]);
+        $restored = $this->request('GET', $pathToDefault, 200, headers: $member);
+        self::assertNull($restored['savedView']['config']['fieldKeys']);
+        self::assertSame([$second], $restored['taskOrder']);
+        self::assertSame($personalFields['keys'], $restored['fieldDisplay']['views']['list']);
+        $ordinary = $this->request('GET', $path.'/board?include=fields', 200, headers: $member);
+        self::assertSame($ordinary['sections'][1]['tasks'][1], $restored['sections'][1]['tasks'][0]);
+        self::assertContains('Заполнено на второй доске', array_column($restored['sections'][1]['tasks'][0]['fields'], 'value'));
+        $empty = $this->request('POST', $path.'/views', 201, [
+            'name' => 'Поля скрыты', 'config' => array_replace($defaultConfig, ['fieldKeys' => []]),
+        ], $member);
+        $restoredEmpty = $this->request('GET', $query(['savedViewId' => $empty['id']]), 200, headers: $member);
+        self::assertSame([], $restoredEmpty['savedView']['config']['fieldKeys']);
+        self::assertSame($restored['taskOrder'], $restoredEmpty['taskOrder']);
+
+        $this->request('DELETE', $path.'/members/'.$memberId, 200, headers: $owner);
+        $this->request('GET', $byName, 404, headers: $member);
+        $this->request('GET', $pathToDefault, 404, headers: $member);
+        $this->request('GET', $path.'/views', 404, headers: $member);
+    }
+
     public function testProjectFieldsApplyToExistingTasksAndKeepTheirKeysAndValues(): void
     {
         [, , $token] = $this->createAccount();

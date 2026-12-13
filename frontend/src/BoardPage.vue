@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, nextTick, onMounted, ref } from 'vue'
+import { computed, nextTick, onMounted, ref, useTemplateRef } from 'vue'
 import BoardEditor from './BoardEditor.vue'
 import ProjectSidebar from './ProjectSidebar.vue'
 import TaskCard from './TaskCard.vue'
@@ -10,6 +10,8 @@ import TaskDiscussionTabs from './TaskDiscussionTabs.vue'
 import TaskCopyActions from './TaskCopyActions.vue'
 import TaskFieldValues from './TaskFieldValues.vue'
 import ProjectViewFields from './ProjectViewFields.vue'
+import BoardViewTools from './BoardViewTools.vue'
+import { conditionLabel, defaultSort, sortLabels, taskCount, useBoardSelection } from './boardSelection'
 import { useTaskFieldWrites } from './taskFieldWrites'
 import TaskMoveForm from './TaskMoveForm.vue'
 import TaskPlacementForm from './TaskPlacementForm.vue'
@@ -28,14 +30,29 @@ const props = defineProps<{ projectId: string; userId: number }>()
 const emit = defineEmits<{ unauthenticated: []; 'session-changed': [] }>()
 const project = ref<Project | null>(null)
 const board = ref<ProjectBoard | null>(null)
-const view = ref<ProjectView>('board')
+const selection = useBoardSelection(props.projectId, props.userId, handleViewError)
+const { layout: view, query, filters, sort, saved, localFields, config, temporary, hasCriteria, results, busy, error: selectionError } = selection
+const viewTools = useTemplateRef('viewTools')
 const canManage = computed(() => project.value?.ownerId === props.userId)
 const fieldDisplay = computed(() => board.value?.fieldDisplay)
-const boardFieldKeys = computed(() => fieldDisplay.value?.views.board ?? ['deadline'])
-const listFieldKeys = computed(() => fieldDisplay.value?.views.list ?? undefined)
-const currentFieldKeys = computed(() => {
-  if (view.value === 'board') return boardFieldKeys.value
-  return listFieldKeys.value ?? fieldDisplay.value?.definitions.map(field => field.key) ?? []
+const boardFieldKeys = computed(() => (temporary.value ? localFields.value.board : undefined) ?? fieldDisplay.value?.views.board ?? ['deadline'])
+const listFieldKeys = computed(() => {
+  const override = temporary.value ? localFields.value.list : undefined
+  // An absent override inherits personal settings. A saved null selects the original list display.
+  return override === undefined ? fieldDisplay.value?.views.list ?? null : override
+})
+const currentFieldKeys = computed(() => view.value === 'board' ? boardFieldKeys.value : listFieldKeys.value)
+const fieldPickerKeys = computed(() => currentFieldKeys.value ?? fieldDisplay.value?.definitions.map(field => field.key) ?? [])
+const visibleSections = computed(() => results.value?.sections ?? board.value?.sections ?? [])
+const matchingCount = computed(() => visibleSections.value.reduce((sum, section) => sum + section.tasks.length, 0))
+const showEmptySelection = computed(() => !!results.value && hasCriteria.value && matchingCount.value === 0)
+const showMatchingTasks = computed(() => !busy.value && (!temporary.value || !!results.value))
+const selectionChanged = computed(() => {
+  const original = saved.value?.config
+  if (!original) return false
+  return original.layout !== view.value || original.query !== config.value.query || original.sort !== sort.value
+    || JSON.stringify(original.filters) !== JSON.stringify(filters.value)
+    || JSON.stringify(original.fieldKeys) !== JSON.stringify(currentFieldKeys.value)
 })
 const loading = ref(true)
 const unavailable = ref(false)
@@ -102,7 +119,20 @@ function markUnavailable() {
   unavailable.value = true
 }
 
+function handleViewError(error: unknown): boolean {
+  if (!(error instanceof ProjectRequestError)) return false
+  if (error.status === 401) emit('unauthenticated')
+  else if (error.code === 'session_changed') emit('session-changed')
+  else if (error.code === 'project_not_found') markUnavailable()
+  else return false
+  return true
+}
+
 function acceptDisplaySettings(view: ProjectView, keys: string[]) {
+  if (temporary.value) {
+    localFields.value[view] = keys
+    return
+  }
   if (!fieldDisplay.value) return
   displayWriteRevision++
   fieldDisplay.value.views[view] = keys
@@ -126,6 +156,7 @@ async function load({ keepBoard = false, reportError = true } = {}) {
     }
     project.value = details
     board.value = data
+    selection.refresh()
   } catch (error) {
     if (error instanceof ProjectRequestError && error.status === 401) {
       emit('unauthenticated')
@@ -352,6 +383,7 @@ function updateFieldValues(taskId: number, fields: TaskField[]) {
 function acceptFieldWrite(taskId: number, fields: TaskField[]) {
   recentFieldWrites.set(taskId, { revision: ++fieldWriteRevision, fields })
   updateFieldValues(taskId, fields)
+  selection.refresh()
   if (taskAction.value?.taskId === taskId) historyRevision.value++
 }
 
@@ -415,7 +447,7 @@ async function moveCard(taskId: number, sectionId: number, beforeTaskId: number 
 }
 
 function startDrag(event: DragEvent, taskId: number) {
-  if (pending.value || inlineEditing.value || !event.dataTransfer) {
+  if (sort.value !== 'manual' || pending.value || inlineEditing.value || !event.dataTransfer) {
     event.preventDefault()
     return
   }
@@ -490,14 +522,14 @@ onMounted(load)
             <div class="board-view-options">
               <div class="board-view-switch" role="group" aria-label="Представление проекта">
                 <button class="button" type="button" aria-controls="project-kanban"
-                  :aria-pressed="view === 'board'" @click="view = 'board'">
+                  :aria-pressed="view === 'board'" @click="selection.chooseLayout('board')">
                   <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" aria-hidden="true">
                     <path d="M5 3v18m7-18v18m7-18v18" />
                   </svg>
                   Доска
                 </button>
                 <button id="show-task-list" class="button" type="button" aria-controls="project-task-list"
-                  :aria-pressed="view === 'list'" @click="endDrag(); view = 'list'">
+                  :aria-pressed="view === 'list'" @click="endDrag(); selection.chooseLayout('list')">
                   <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
                     <path d="M9 5h12M9 12h12M9 19h12M3 5h2M3 12h2M3 19h2" />
                   </svg>
@@ -505,9 +537,16 @@ onMounted(load)
                 </button>
               </div>
               <ProjectViewFields v-if="fieldDisplay" :project-id="projectId" :account-id="userId" :view="view"
-                :definitions="fieldDisplay.definitions" :selected-keys="currentFieldKeys" :can-manage="canManage"
+                :definitions="fieldDisplay.definitions" :selected-keys="fieldPickerKeys" :can-manage="canManage"
+                :temporary="temporary"
                 @saved="acceptDisplaySettings" @unavailable="markUnavailable"
                 @unauthenticated="emit('unauthenticated')" @session-changed="emit('session-changed')" />
+              <BoardViewTools v-if="fieldDisplay" ref="viewTools" :project-id="projectId" :account-id="userId"
+                :config="{ ...config, query, fieldKeys: currentFieldKeys }" :sections="board.sections"
+                :definitions="fieldDisplay.definitions" :selected="saved"
+                @search="query = $event" @apply="selection.apply" @select="selection.select"
+                @ordinary="selection.ordinary" @saved="selection.activate($event)" @shared="saved = $event"
+                @failure="handleViewError" />
             </div>
             <button v-if="canManage && view === 'board'" id="add-section" class="button" type="button"
               aria-label="Добавить колонку"
@@ -519,14 +558,45 @@ onMounted(load)
               <span class="add-section-compact" aria-hidden="true">Колонка</span>
             </button>
           </div>
+          <div v-if="temporary || busy" class="selection-summary">
+            <span class="selection-count" role="status">{{ busy ? 'Ищем задачи…' : results ? taskCount(matchingCount) : '' }}</span>
+            <div v-if="filters.length && fieldDisplay" class="selection-chips">
+              <button v-for="(condition, index) in filters" :key="index" type="button" class="button selection-chip"
+                :aria-label="'Убрать условие «' + conditionLabel(condition, board.sections, fieldDisplay.definitions) + '»'"
+                @click="selection.remove(index)">
+                {{ conditionLabel(condition, board.sections, fieldDisplay.definitions) }} <span aria-hidden="true">×</span>
+              </button>
+            </div>
+            <span v-if="sort !== defaultSort(view)" class="selection-sort">
+              <span aria-hidden="true">⇅</span> {{ sortLabels[sort] }}
+            </span>
+            <span v-if="selectionChanged" class="selection-sort">Изменено для вас</span>
+            <button v-if="hasCriteria" class="button selection-reset" type="button" @click="selection.reset">
+              <span class="selection-reset-full">{{ filters.length || sort !== defaultSort(view) ? 'Сбросить поиск и фильтры' : 'Очистить поиск' }}</span>
+              <span class="selection-reset-short">Сбросить</span>
+            </button>
+            <button v-if="(!saved || selectionChanged) && results" class="button selection-save" type="button"
+              @click="viewTools?.openSave()">＋ {{ saved?.owned === false ? 'Сохранить копию…' : 'Сохранить вид…' }}</button>
+          </div>
+          <p v-if="selectionError" class="selection-error" role="alert">{{ selectionError }}
+            <button v-if="temporary" class="button selection-reset" type="button" @click="selection.refresh">Повторить</button>
+          </p>
         </div>
         <BoardEditor v-if="inlineEditing?.kind === 'new-section'" v-show="view === 'board'" class="new-section"
           title="Новая колонка" submit-label="Создать колонку"
           :pending="pending" :error="inlineError" @submit="addSection" @cancel="cancelInline" />
 
-        <div id="project-kanban" v-show="view === 'board'" class="columns" role="region"
+        <div v-if="showEmptySelection" class="surface selection-empty">
+          <h3>Задачи не найдены</h3>
+          <p>Измените запрос или уберите условия поиска.</p>
+          <div>
+            <button class="button" type="button" @click="viewTools?.openFilters()">Изменить условия</button>
+            <button class="button selection-reset" type="button" @click="selection.reset">Сбросить поиск и фильтры</button>
+          </div>
+        </div>
+        <div id="project-kanban" v-show="showMatchingTasks && !showEmptySelection && view === 'board'" class="columns" role="region"
           aria-label="Колонки доски" tabindex="0" @dragleave="leaveColumns">
-          <section v-for="section in board.sections" :key="section.id" class="column"
+          <section v-for="section in visibleSections" :key="section.id" class="column"
             :aria-labelledby="'section-' + section.id"
             @dragover="allowDrop($event, section.id, null)" @drop="dropCard($event, section.id, null)">
             <div class="column-header">
@@ -558,7 +628,7 @@ onMounted(load)
               :field-keys="boardFieldKeys"
               :selected="activeTask?.task.id === task.id"
               :class="{ 'drop-before': dropTarget?.beforeTaskId === task.id }"
-              :draggable="!pending && !inlineEditing"
+              :draggable="sort === 'manual' && !pending && !inlineEditing" :show-grip="sort === 'manual'"
               @open="openTask({ kind: 'view-task', taskId: task.id }, 'task-title-' + task.id)"
               @action="openTask({ kind: $event, taskId: task.id }, 'task-actions-' + task.id)"
               @dragstart="startDrag($event, task.id)" @dragend="endDrag"
@@ -569,9 +639,9 @@ onMounted(load)
             </div>
           </section>
         </div>
-        <div id="project-task-list" v-show="view === 'list'">
-          <TaskList v-if="view === 'list'" :sections="board.sections" :selected-id="activeTask?.task.id"
-            :field-keys="listFieldKeys"
+        <div id="project-task-list" v-show="showMatchingTasks && !showEmptySelection && view === 'list'">
+          <TaskList v-if="view === 'list'" :sections="visibleSections" :selected-id="activeTask?.task.id" :task-order="results?.taskOrder"
+            :field-keys="listFieldKeys ?? undefined"
             :disabled="pending" @open="(taskId) => openTask({ kind: 'view-task', taskId }, 'task-title-' + taskId)"
             @action="(kind, taskId) => openTask({ kind, taskId }, 'task-actions-' + taskId)" />
         </div>
@@ -703,6 +773,28 @@ onMounted(load)
   min-width: 0;
   max-width: 100%;
 }
+
+.selection-summary, .selection-chips {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: .4rem;
+  min-width: 0;
+  font-size: .85rem;
+}
+
+.selection-count { font-weight: 600; margin-inline-end: .6rem; }
+.selection-sort { color: var(--color-muted); margin-inline: .35rem; }
+.selection-summary .button { min-height: 2rem; font-size: .85rem; }
+.selection-chip { color: var(--color-accent); background: var(--color-selected); overflow-wrap: anywhere; max-width: 100%; }
+.selection-reset { color: var(--color-accent); border-color: transparent; background: transparent; }
+.selection-reset-short { display: none; }
+.selection-save { margin-inline-start: auto; }
+.selection-error { margin: 0; overflow-wrap: anywhere; }
+.selection-empty { padding: clamp(2.5rem, 8vw, 5rem) 1rem; text-align: center; }
+.selection-empty h3 { margin: 0; }
+.selection-empty p { color: var(--color-muted); }
+.selection-empty > div { display: flex; flex-wrap: wrap; gap: .5rem; justify-content: center; }
 
 .add-section-compact { display: none; }
 
@@ -850,6 +942,19 @@ onMounted(load)
 }
 
 @media (max-width: 46rem) {
+  .board-view-controls { display: grid; grid-template-columns: max-content max-content minmax(0, 1fr); justify-content: start; }
+  .board-view-options { display: contents; }
+  .board-view-controls :deep(.board-view-tools) { grid-column: 1 / -1; grid-row: 2; }
+  #add-section { grid-column: 3; grid-row: 1; justify-self: end; }
+  .selection-summary .button { min-height: 2.5rem; }
+  .selection-chips, .selection-reset-full { display: none; }
+  .selection-reset-short { display: inline; }
+
+  .board-layout:has(.board-task-panel) > .board {
+    padding-block-end: 60dvh;
+    scroll-padding-block-end: 60dvh;
+  }
+
   .board-view-switch .button {
     min-width: 5.25rem;
     padding-inline: 0.45rem;

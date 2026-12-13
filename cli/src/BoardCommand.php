@@ -36,6 +36,15 @@ final class BoardCommand extends ApiCommand
         }
         $this->addArgument('project-id', InputArgument::REQUIRED, 'Числовой ID проекта');
 
+        if ('projects:board' === $action) {
+            $this->addOption('query', null, InputOption::VALUE_REQUIRED, 'Название, описание, числовой ID или ключ задачи');
+            $this->addOption('layout', null, InputOption::VALUE_REQUIRED, 'Режим: board или list');
+            $this->addOption('sort', null, InputOption::VALUE_REQUIRED, 'manual, id-asc, name-asc, deadline-asc или deadline-desc');
+            $this->addOption('filter', null, InputOption::VALUE_REQUIRED | InputOption::VALUE_IS_ARRAY,
+                'Условие поле:оператор:значение. Например, section:is:2 или deadline:on-or-before:2026-12-24');
+            $this->addOption('saved-view', null, InputOption::VALUE_REQUIRED, 'Открыть доступное сохранённое представление по имени');
+            $this->addOption('saved-view-id', null, InputOption::VALUE_REQUIRED, 'Открыть представление по ID при совпадающих именах');
+        }
         if (in_array($action, ['projects:sections:rename', 'tasks:create'], true)) {
             $this->addArgument('section-id', InputArgument::REQUIRED, 'Числовой ID колонки');
         }
@@ -71,7 +80,7 @@ final class BoardCommand extends ApiCommand
         $tasks = $path.'/tasks';
 
         return match ($this->action) {
-            'projects:board' => $this->board($this->api->request('GET', $path.'/board')),
+            'projects:board' => $this->board($this->api->request('GET', $path.'/board'.$this->boardQuery($input))),
             'projects:sections:create' => $this->section($this->api->request(
                 'POST', $sections, 201, ['name' => $input->getArgument('name')],
             )),
@@ -100,6 +109,12 @@ final class BoardCommand extends ApiCommand
         }
         $title = static fn (array $item): string => sprintf('%s (%s)', $item['name'], $item['key'] ?? 'ID '.$item['id']);
         if ('projects:board' === $this->action) {
+            if ('list' === ($data['layout'] ?? null)) {
+                $tasks = array_column(array_merge(...array_column($data['sections'], 'tasks')), null, 'id');
+
+                return implode(PHP_EOL, ['Список задач проекта (ID '.$data['projectId'].')',
+                    ...array_map(fn (int $id): string => $title($tasks[$id]), $data['taskOrder'])]);
+            }
             $lines = ['Доска проекта (ID '.$data['projectId'].')'];
             foreach ($data['sections'] as $section) {
                 $lines[] = $title($section);
@@ -195,6 +210,31 @@ final class BoardCommand extends ApiCommand
         return $fields;
     }
 
+    private function boardQuery(InputInterface $input): string
+    {
+        $params = array_filter([
+            'query' => $input->getOption('query'), 'layout' => $input->getOption('layout'), 'sort' => $input->getOption('sort'),
+            'savedView' => $input->getOption('saved-view'), 'savedViewId' => $input->getOption('saved-view-id'),
+        ], fn ($value): bool => null !== $value);
+        $filters = [];
+        foreach ($input->getOption('filter') as $filter) {
+            $parts = explode(':', $filter, 3);
+            if (count($parts) !== 3) {
+                throw new InvalidArgumentException('Укажите --filter=поле:оператор:значение.');
+            }
+            [$field, $op, $value] = $parts;
+            if ('section' === $field) {
+                $value = $this->positiveId($value, 'Укажите числовой ID колонки.');
+            }
+            $filters[] = ['field' => $field, 'op' => $op, 'value' => $value];
+        }
+        if ($filters) {
+            $params['filters'] = json_encode($filters, JSON_THROW_ON_ERROR);
+        }
+
+        return [] === $params ? '' : '?'.http_build_query($params, '', '&', PHP_QUERY_RFC3986);
+    }
+
     private function board(mixed $data): array
     {
         if (!is_int($data->projectId ?? null) || $data->projectId <= 0 || !is_array($data->sections ?? null)) {
@@ -209,7 +249,15 @@ final class BoardCommand extends ApiCommand
             $sections[] = $this->section($section) + ['tasks' => array_map($this->task(...), $section->tasks)];
         }
 
-        return ['projectId' => $data->projectId, 'sections' => $sections];
+        $board = ['projectId' => $data->projectId, 'sections' => $sections];
+        if (isset($data->taskOrder)) {
+            if (!is_array($data->taskOrder) || !in_array($data->layout ?? null, ['board', 'list'], true)) {
+                throw new RuntimeException('API вернул порядок задач в неожиданном формате.');
+            }
+            $board += ['taskOrder' => $data->taskOrder, 'layout' => $data->layout];
+        }
+
+        return $board;
     }
 
     private function section(mixed $data): array

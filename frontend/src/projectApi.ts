@@ -47,7 +47,15 @@ export type FieldDisplaySettings = {
   definitions: TaskFieldDefinition[]
   views: Record<ProjectView, string[] | null>
 }
-export type ProjectBoard = { projectId: number; sections: BoardSection[]; fieldDisplay?: FieldDisplaySettings }
+export type BoardSort = 'manual' | 'id-asc' | 'name-asc' | 'deadline-asc' | 'deadline-desc'
+export type BoardFilter = { field: string; op: string; value: string | number }
+export type BoardSelection = { layout: ProjectView; query: string; sort: BoardSort; filters: BoardFilter[] }
+export type SavedViewConfig = BoardSelection & { fieldKeys: string[] | null }
+export type SavedProjectView = { id: number; name: string; author: string; owned: boolean; shared: boolean; config: SavedViewConfig }
+export type ProjectBoard = {
+  projectId: number; sections: BoardSection[]; fieldDisplay?: FieldDisplaySettings
+  taskOrder?: number[]; savedView?: SavedProjectView; layout?: ProjectView
+}
 
 export class ProjectRequestError extends Error {
   constructor(readonly status: number, readonly code?: string) {
@@ -101,6 +109,29 @@ export function removeProjectMember(id: string, userId: number): Promise<{ id: n
 
 export function getProjectBoard(id: string): Promise<ProjectBoard> {
   return fetch(collection + '/' + id + '/board?include=fields', { cache: 'no-store' }).then(json<ProjectBoard>)
+}
+
+export function getBoardSelection(id: string, selection: BoardSelection | { savedViewId: number }, signal?: AbortSignal): Promise<ProjectBoard> {
+  const params = new URLSearchParams({ include: 'fields' })
+  if ('savedViewId' in selection) {
+    params.set('savedViewId', String(selection.savedViewId))
+  } else {
+    const { layout, sort, query, filters } = selection
+    for (const [key, value] of Object.entries({ layout, sort, query, filters: JSON.stringify(filters) })) params.set(key, value)
+  }
+  return fetch(collection + '/' + id + '/board?' + params, { cache: 'no-store', signal }).then(json<ProjectBoard>)
+}
+
+export function listSavedViews(id: string, signal?: AbortSignal): Promise<SavedProjectView[]> {
+  return fetch(collection + '/' + id + '/views', { cache: 'no-store', signal }).then(json<SavedProjectView[]>)
+}
+
+export function createSavedView(id: string, name: string, shared: boolean, config: SavedViewConfig, accountId: number): Promise<SavedProjectView> {
+  return writeProject(collection + '/' + id + '/views', 'POST', { name, shared, config }, accountId)
+}
+
+export function shareSavedView(id: string, viewId: number, shared: boolean, accountId: number): Promise<SavedProjectView> {
+  return writeProject(collection + '/' + id + '/views/' + viewId, 'PATCH', { shared }, accountId)
 }
 
 export function saveFieldDisplay(id: string, view: ProjectView, keys: string[], accountId: number): Promise<{ keys: string[] }> {

@@ -5,7 +5,7 @@ import TaskFieldPreview from './TaskFieldPreview.vue'
 import type { BoardTask } from './projectApi'
 import { orderedFilledFields } from './taskFieldDisplay'
 
-const props = defineProps<{ task: BoardTask; disabled: boolean; selected: boolean; fieldKeys: readonly string[] }>()
+const props = withDefaults(defineProps<{ task: BoardTask; disabled: boolean; selected: boolean; fieldKeys: readonly string[]; showGrip?: boolean }>(), { showGrip: true })
 const emit = defineEmits<{
   open: []
   action: [action: TaskMenuAction]
@@ -38,8 +38,8 @@ const fields = computed(() => orderedFilledFields(props.task.fields, props.field
 <template>
   <article class="task-card" :class="{ 'selected-card': selected, 'clickable-card': !disabled }"
     @pointerdown="pointerGesture = 'card'" @click="openCard" @dragstart="startDrag">
-    <div class="task-header">
-      <svg class="drag-grip" viewBox="0 0 12 16" aria-hidden="true">
+    <div class="task-header" :class="{ 'without-grip': !showGrip }">
+      <svg v-if="showGrip" class="drag-grip" viewBox="0 0 12 16" aria-hidden="true">
         <path d="M3 3h0m6 0h0M3 8h0m6 0h0M3 13h0m6 0h0" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" />
       </svg>
       <h4>
@@ -86,6 +86,8 @@ const fields = computed(() => orderedFilledFields(props.task.fields, props.field
   align-items: start;
   gap: 0.25rem;
 }
+
+.task-header.without-grip { grid-template-columns: minmax(0, 1fr) auto; }
 
 .drag-grip {
   width: 0.625rem;

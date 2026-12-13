@@ -9,6 +9,7 @@ const props = defineProps<{
   definitions: TaskFieldDefinition[]
   selectedKeys: readonly string[]
   canManage: boolean
+  temporary?: boolean
 }>()
 const emit = defineEmits<{
   saved: [view: ProjectView, keys: string[]]
@@ -105,7 +106,7 @@ async function save() {
   error.value = ''
   const view = props.view
   try {
-    const { keys } = await saveFieldDisplay(props.projectId, view, draft.value, props.accountId)
+    const { keys } = props.temporary ? { keys: [...draft.value] } : await saveFieldDisplay(props.projectId, view, draft.value, props.accountId)
     if (!dialog.value) return
     emit('saved', view, keys)
     close()
