@@ -26,6 +26,42 @@ function board(source: BoardTask[], target: BoardTask[] = []) {
   ] }
 }
 
+it('uses each view’s saved field order and distinguishes hiding everything from the default', async () => {
+  const task: BoardTask = { ...first, fields: [
+    { key: 'deadline', name: 'Срок', type: 'date', value: '2028-02-29' },
+    { key: 'field_1', name: 'Ревьюер', type: 'text', value: 'Анна Волкова' },
+    { key: 'field_2', name: 'Дата прогона', type: 'date', value: null },
+    { key: 'field_9', name: 'Поле другого проекта', type: 'text', value: 'Общее значение' },
+  ] }
+  vi.stubGlobal('fetch', vi.fn(async (url: string) => {
+    if (url === '/api/projects') return Response.json([project])
+    if (url === '/api/project-sections') return Response.json([])
+    if (url === '/api/projects/42') return Response.json(project)
+    if (url === '/api/projects/42/board?include=fields') return Response.json({
+      ...board([task]),
+      fieldDisplay: {
+        definitions: task.fields!.slice(0, 3).map(({ key, name, type }) => ({ key, name, type })),
+        views: { board: ['field_2', 'field_1', 'deadline'], list: [] },
+      },
+    })
+    throw new Error('Unexpected request to ' + url)
+  }))
+  const wrapper = mount(BoardPage, { props: { projectId: '42', userId: 7 } })
+  await flushPromises()
+
+  const card = wrapper.get('.task-card')
+  expect(card.findAll('dt').map(field => field.text())).toEqual(['Ревьюер', 'Срок'])
+  expect(card.text()).toContain('29.02.2028')
+  expect(card.text()).not.toContain('Общее значение')
+
+  await wrapper.get('button[aria-controls="project-task-list"]').trigger('click')
+  const list = wrapper.get('#project-task-list')
+  expect(list.findAll('dt')).toHaveLength(0)
+  expect(list.text()).not.toContain('29.02.2028')
+  expect(list.text()).not.toContain('Ревьюер')
+  expect(list.text()).toContain(first.name)
+})
+
 it('lists the same tasks by numeric ID without rereading or reordering the board', async () => {
   const task10 = { ...first, id: 10, key: 'ST-10' }
   const task2 = { ...second, id: 2, key: 'ST-2' }

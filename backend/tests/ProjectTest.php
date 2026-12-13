@@ -965,6 +965,68 @@ final class ProjectTest extends WebTestCase
         self::assertSame(['error' => 'invalid_cursor'], $this->request('GET', $path.'?cursor[]=invalid', 400, headers: $member));
     }
 
+    public function testBoardFieldDisplayIsPersonalAndDoesNotChangeTaskData(): void
+    {
+        [$ownerId, , $ownerToken] = $this->createAccount();
+        [, $memberLogin, $memberToken] = $this->createAccount();
+        [, , $outsiderToken] = $this->createAccount();
+        $owner = ['HTTP_AUTHORIZATION' => 'Bearer '.$ownerToken];
+        $member = ['HTTP_AUTHORIZATION' => 'Bearer '.$memberToken];
+        $outsider = ['HTTP_AUTHORIZATION' => 'Bearer '.$outsiderToken];
+        $source = $this->createProjectForBoard($owner);
+        $target = $this->createProjectForBoard($owner);
+        $memberId = $this->request('POST', $source.'/members', 200, ['login' => $memberLogin], $owner)['id'];
+        $read = $source.'/board?include=fields';
+        $kanban = $source.'/board/fields/board';
+        $list = $source.'/board/fields/list';
+        $section = $this->request('GET', $source.'/board', 200, headers: $owner)['sections'][0]['id'];
+        $task = $this->createBoardTask($source, $section, 'Задача с полями', $owner);
+        $local = $this->request('POST', $source.'/task-fields', 201, ['name' => 'Ревьюер', 'type' => 'text'], $owner);
+        $foreign = $this->request('POST', $target.'/task-fields', 201, ['name' => 'Другая дата', 'type' => 'date'], $owner);
+        $taskFields = '/api/tasks/'.$task.'/fields';
+        $this->request('PATCH', $taskFields.'/deadline', 200, ['value' => '2028-02-29'], $owner);
+        $values = $this->request('PATCH', $taskFields.'/'.$local['key'], 200, ['value' => 'Анна Волкова'], $owner);
+        $board = $this->request('GET', $source.'/board', 200, headers: $owner);
+        $ordered = ['keys' => [$local['key'], 'deadline']];
+        $hidden = ['keys' => []];
+        self::assertSame($ordered, $this->request('PATCH', $kanban, 200, $ordered, $owner));
+        self::assertSame($hidden, $this->request('PATCH', $list, 200, $hidden, $owner));
+
+        $defaults = ['board' => null, 'list' => null];
+        $definitions = [['key' => 'deadline', 'name' => 'Срок', 'type' => 'date'], $local];
+        $memberBoard = $this->request('GET', $read, 200, headers: $member);
+        self::assertSame(['definitions' => $definitions, 'views' => $defaults], $memberBoard['fieldDisplay']);
+        self::assertSame($values, $memberBoard['sections'][0]['tasks'][0]['fields']);
+        $this->request('GET', $source.'/task-fields', 404, headers: $member);
+        self::assertSame($defaults, $this->request('GET', $target.'/board?include=fields', 200, headers: $owner)['fieldDisplay']['views']);
+        $this->request('GET', $read, 404, headers: $outsider);
+        $this->request('PATCH', $kanban, 404, $hidden, $outsider);
+        $this->browser->request('PATCH', $source.'/board/fields/other', server: $owner);
+        self::assertResponseStatusCodeSame(404);
+
+        foreach ([
+            '{"keys":{}}', '{"keys":null}', '{"keys":[],"accountId":'.$ownerId.'}',
+            ['keys' => ['deadline', 'deadline']], ['keys' => [$foreign['key']]], ['keys' => [[]]],
+        ] as $invalid) {
+            $this->request('PATCH', $kanban, 422, $invalid, $owner);
+        }
+
+        $csrf = $this->signIn($memberLogin);
+        $this->request('PATCH', $kanban, 403, $hidden);
+        $this->request('PATCH', $kanban, 409, $hidden, ['HTTP_X_CSRF_TOKEN' => $csrf, 'HTTP_X_STASIS_ACCOUNT_ID' => (string) $ownerId]);
+        $this->request('PATCH', $kanban, 200, $hidden, ['HTTP_X_CSRF_TOKEN' => $csrf, 'HTTP_X_STASIS_ACCOUNT_ID' => (string) $memberId]);
+        self::assertSame(['board' => [], 'list' => null], $this->request('GET', $read, 200)['fieldDisplay']['views']);
+        $renamed = $this->request('PATCH', $source.'/task-fields/'.$local['key'], 200, ['name' => 'Проверяющий'], $owner);
+        $ownerBoard = $this->request('GET', $read, 200, headers: $owner);
+        self::assertSame(['board' => $ordered['keys'], 'list' => []], $ownerBoard['fieldDisplay']['views']);
+        self::assertSame($renamed, $ownerBoard['fieldDisplay']['definitions'][1]);
+        self::assertSame($board, $this->request('GET', $source.'/board', 200, headers: $owner));
+        $values[1]['name'] = $renamed['name'];
+        self::assertSame($values, $this->request('GET', $taskFields, 200, headers: $owner));
+        $this->request('DELETE', $source.'/members/'.$memberId, 200, headers: $owner);
+        $this->request('PATCH', $list, 404, $hidden, $member);
+    }
+
     public function testProjectFieldsApplyToExistingTasksAndKeepTheirKeysAndValues(): void
     {
         [, , $token] = $this->createAccount();

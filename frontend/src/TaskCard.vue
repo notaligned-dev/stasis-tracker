@@ -1,9 +1,11 @@
 <script setup lang="ts">
 import { computed } from 'vue'
 import TaskActionMenu, { type TaskMenuAction } from './TaskActionMenu.vue'
+import TaskFieldPreview from './TaskFieldPreview.vue'
 import type { BoardTask } from './projectApi'
+import { orderedFilledFields } from './taskFieldDisplay'
 
-const props = defineProps<{ task: BoardTask; disabled: boolean; selected: boolean }>()
+const props = defineProps<{ task: BoardTask; disabled: boolean; selected: boolean; fieldKeys: readonly string[] }>()
 const emit = defineEmits<{
   open: []
   action: [action: TaskMenuAction]
@@ -30,6 +32,7 @@ const preview = computed(() => {
   const description = Array.from(props.task.description.slice(0, 2 * limit + 1))
   return description.length > limit ? description.slice(0, limit).join('').trimEnd() + '…' : props.task.description
 })
+const fields = computed(() => orderedFilledFields(props.task.fields, props.fieldKeys))
 </script>
 
 <template>
@@ -48,6 +51,7 @@ const preview = computed(() => {
     </div>
     <p v-if="preview" class="task-preview">{{ preview }}</p>
     <small class="task-id">{{ task.key ?? 'ID ' + task.id }}</small>
+    <TaskFieldPreview :fields="fields" class="task-card-fields" />
   </article>
 </template>
 
@@ -136,5 +140,10 @@ const preview = computed(() => {
   color: var(--color-muted);
   font-size: 0.75rem;
   font-variant-numeric: tabular-nums;
+}
+
+.task-card-fields {
+  --field-preview-flow: column;
+  --field-preview-columns: minmax(0, 6.25rem) minmax(0, 1fr);
 }
 </style>

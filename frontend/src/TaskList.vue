@@ -1,17 +1,20 @@
 <script setup lang="ts">
 import { computed } from 'vue'
 import TaskActionMenu, { type TaskMenuAction } from './TaskActionMenu.vue'
+import TaskFieldPreview from './TaskFieldPreview.vue'
 import type { BoardSection, BoardTask } from './projectApi'
-import { fieldDisplayValue } from './taskFieldDisplay'
+import { fieldDisplayValue, orderedFilledFields } from './taskFieldDisplay'
 
-const props = defineProps<{ sections: BoardSection[]; selectedId?: number; disabled: boolean }>()
+const props = defineProps<{ sections: BoardSection[]; selectedId?: number; disabled: boolean; fieldKeys?: readonly string[] }>()
 const emit = defineEmits<{ open: [taskId: number]; action: [action: TaskMenuAction, taskId: number] }>()
 
 const rows = computed(() => props.sections
   .flatMap((section) => section.tasks.map((task) => ({
     task, sectionName: section.name,
-    deadline: deadlineValue(task),
-    custom: task.fields?.filter(field => field.key !== 'deadline' && field.value !== null) ?? [],
+    deadline: props.fieldKeys === undefined ? deadlineValue(task) : '',
+    fields: props.fieldKeys === undefined
+      ? task.fields?.filter(field => field.key !== 'deadline' && field.value !== null) ?? []
+      : orderedFilledFields(task.fields, props.fieldKeys),
   })))
   .sort((a, b) => a.task.id - b.task.id))
 
@@ -22,18 +25,19 @@ function deadlineValue(task: BoardTask) {
 </script>
 
 <template>
-  <div v-if="rows.length" class="task-list surface" role="table" aria-label="Задачи проекта">
+  <div v-if="rows.length" class="task-list surface" :class="{ 'has-field-order': fieldKeys !== undefined }"
+    role="table" aria-label="Задачи проекта">
     <div class="task-list-header" role="row">
       <span role="columnheader">Ключ / ID</span>
       <span role="columnheader">Название</span>
-      <span role="columnheader">Срок</span>
+      <span v-if="fieldKeys === undefined" role="columnheader">Срок</span>
       <span role="columnheader">Колонка</span>
       <span role="columnheader" aria-label="Действия"></span>
     </div>
     <div role="rowgroup">
-      <div v-for="{ task, sectionName, deadline, custom } in rows" :key="task.id" class="task-list-row"
+      <div v-for="{ task, sectionName, deadline, fields } in rows" :key="task.id" class="task-list-row"
         :class="{ 'selected-row': task.id === selectedId, 'clickable-row': !disabled,
-          'with-deadline': deadline, 'with-custom-fields': custom.length }"
+          'with-deadline': deadline, 'with-field-preview': fields.length }"
         role="row" @click="!disabled && emit('open', task.id)">
         <span class="task-list-key" role="cell">{{ task.key ?? 'ID ' + task.id }}</span>
         <div class="task-list-name" role="cell">
@@ -41,14 +45,9 @@ function deadlineValue(task: BoardTask) {
             :aria-expanded="task.id === selectedId" :aria-controls="task.id === selectedId ? 'task-panel' : undefined">
             {{ task.name }}
           </button>
-          <dl v-if="custom.length" class="task-list-fields" aria-label="Поля задачи">
-            <div v-for="field in custom" :key="field.key">
-              <dt>{{ field.name }}</dt>
-              <dd>{{ fieldDisplayValue(field) }}</dd>
-            </div>
-          </dl>
+          <TaskFieldPreview :fields="fields" class="task-list-fields" />
         </div>
-        <div class="task-list-deadline" role="cell">
+        <div v-if="fieldKeys === undefined" class="task-list-deadline" role="cell">
           <span v-if="deadline" class="mobile-deadline-label">Срок</span>
           <span>{{ deadline || '—' }}</span>
         </div>
@@ -68,6 +67,10 @@ function deadlineValue(task: BoardTask) {
 <style scoped>
 .task-list {
   --list-columns: 5rem minmax(0, 1fr) 6.4rem clamp(6rem, 12vw, 11rem) 2.25rem;
+}
+
+.task-list.has-field-order {
+  --list-columns: 5rem minmax(0, 1fr) clamp(6rem, 12vw, 11rem) 2.25rem;
 }
 
 .task-list-header, .task-list-row {
@@ -92,7 +95,7 @@ function deadlineValue(task: BoardTask) {
   border-top: 1px solid var(--color-border);
 }
 
-.task-list-row.with-custom-fields {
+.task-list-row.with-field-preview {
   row-gap: 0;
   padding-block: 0.4rem 0.55rem;
 }
@@ -106,23 +109,9 @@ function deadlineValue(task: BoardTask) {
 .mobile-deadline-label { display: none; }
 
 .task-list-fields {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 0.15rem 1rem;
-  min-width: 0;
   margin: 0 0 0.3rem;
   font-size: 0.78rem;
 }
-
-.task-list-fields > div {
-  display: grid;
-  grid-template-columns: minmax(0, auto) minmax(0, 1fr);
-  gap: 0.45rem;
-  overflow-wrap: anywhere;
-}
-
-.task-list-fields dt { color: var(--color-muted); }
-.task-list-fields dd { margin: 0; font-weight: 600; }
 
 .task-list-row:last-child {
   border-radius: 0 0 0.85rem 0.85rem;
@@ -205,11 +194,11 @@ function deadlineValue(task: BoardTask) {
   }
 
   .task-list-row.with-deadline { grid-template-areas: 'name name actions' 'key section actions' 'due due actions'; }
-  .task-list-row.with-custom-fields { grid-template-areas: 'name name actions' 'key section actions' 'fields fields actions'; }
-  .task-list-row.with-deadline.with-custom-fields {
+  .task-list-row.with-field-preview { grid-template-areas: 'name name actions' 'key section actions' 'fields fields actions'; }
+  .task-list-row.with-deadline.with-field-preview {
     grid-template-areas: 'name name actions' 'key section actions' 'due due actions' 'fields fields actions';
   }
-  .task-list-row.with-custom-fields { row-gap: 0.25rem; }
+  .task-list-row.with-field-preview { row-gap: 0.25rem; }
 
   .task-list-row:first-child {
     border-top: 0;
@@ -226,13 +215,17 @@ function deadlineValue(task: BoardTask) {
     display: none;
     font-size: 0.78rem;
   }
-  .with-deadline .task-list-deadline, .task-list-fields > div {
+  .with-deadline .task-list-deadline {
     display: grid;
     grid-template-columns: 6rem minmax(0, 1fr);
   }
   .mobile-deadline-label { display: inline; }
-  .task-list-fields { grid-area: fields; flex-direction: column; margin: 0; }
-  .task-list-fields > div { gap: 0; }
+  .task-list-fields {
+    --field-preview-flow: column;
+    --field-preview-columns: minmax(0, 5.55rem) minmax(0, 1fr);
+    grid-area: fields;
+    margin: 0;
+  }
 
   .task-list-title {
     grid-area: name;

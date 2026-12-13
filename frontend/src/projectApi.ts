@@ -42,7 +42,12 @@ export type TaskHistoryEvent = {
 }
 export type TaskHistoryPage = { events: TaskHistoryEvent[]; nextCursor: string | null }
 export type BoardSection = { id: number; name: string; tasks: BoardTask[] }
-export type ProjectBoard = { projectId: number; sections: BoardSection[] }
+export type ProjectView = 'board' | 'list'
+export type FieldDisplaySettings = {
+  definitions: TaskFieldDefinition[]
+  views: Record<ProjectView, string[] | null>
+}
+export type ProjectBoard = { projectId: number; sections: BoardSection[]; fieldDisplay?: FieldDisplaySettings }
 
 export class ProjectRequestError extends Error {
   constructor(readonly status: number, readonly code?: string) {
@@ -96,6 +101,10 @@ export function removeProjectMember(id: string, userId: number): Promise<{ id: n
 
 export function getProjectBoard(id: string): Promise<ProjectBoard> {
   return fetch(collection + '/' + id + '/board?include=fields', { cache: 'no-store' }).then(json<ProjectBoard>)
+}
+
+export function saveFieldDisplay(id: string, view: ProjectView, keys: string[], accountId: number): Promise<{ keys: string[] }> {
+  return writeProject(collection + '/' + id + '/board/fields/' + view, 'PATCH', { keys }, accountId)
 }
 
 export function listProjectTaskFields(id: string): Promise<TaskFieldDefinition[]> {

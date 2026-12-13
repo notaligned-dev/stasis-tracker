@@ -9,13 +9,14 @@ import TaskPanel from './TaskPanel.vue'
 import TaskDiscussionTabs from './TaskDiscussionTabs.vue'
 import TaskCopyActions from './TaskCopyActions.vue'
 import TaskFieldValues from './TaskFieldValues.vue'
+import ProjectViewFields from './ProjectViewFields.vue'
 import { useTaskFieldWrites } from './taskFieldWrites'
 import TaskMoveForm from './TaskMoveForm.vue'
 import TaskPlacementForm from './TaskPlacementForm.vue'
 import { TaskDrafts } from './TaskDrafts'
 import {
   createTask, getProject, getProjectBoard, getTask, moveTask, placeTask, ProjectRequestError, removePlacement, saveSection, updateTask,
-  type BoardSection, type BoardTask, type Project, type ProjectBoard, type ProjectFields, type TaskField,
+  type BoardSection, type BoardTask, type Project, type ProjectBoard, type ProjectFields, type ProjectView, type TaskField,
 } from './projectApi'
 import { getSession } from './sessionApi'
 
@@ -27,8 +28,15 @@ const props = defineProps<{ projectId: string; userId: number }>()
 const emit = defineEmits<{ unauthenticated: []; 'session-changed': [] }>()
 const project = ref<Project | null>(null)
 const board = ref<ProjectBoard | null>(null)
-const view = ref<'board' | 'list'>('board')
+const view = ref<ProjectView>('board')
 const canManage = computed(() => project.value?.ownerId === props.userId)
+const fieldDisplay = computed(() => board.value?.fieldDisplay)
+const boardFieldKeys = computed(() => fieldDisplay.value?.views.board ?? ['deadline'])
+const listFieldKeys = computed(() => fieldDisplay.value?.views.list ?? undefined)
+const currentFieldKeys = computed(() => {
+  if (view.value === 'board') return boardFieldKeys.value
+  return listFieldKeys.value ?? fieldDisplay.value?.definitions.map(field => field.key) ?? []
+})
 const loading = ref(true)
 const unavailable = ref(false)
 const loadError = ref('')
@@ -43,6 +51,7 @@ const taskOrigin = ref('')
 const placementAttempt = ref(0)
 const historyRevision = ref(0)
 let fieldWriteRevision = 0
+let displayWriteRevision = 0
 const recentFieldWrites = new Map<number, { revision: number; fields: TaskField[] }>()
 const taskFieldWrites = useTaskFieldWrites(props.userId, acceptFieldWrite, failure => {
   if (failure.code === 'session_changed') emit('session-changed')
@@ -93,10 +102,17 @@ function markUnavailable() {
   unavailable.value = true
 }
 
+function acceptDisplaySettings(view: ProjectView, keys: string[]) {
+  if (!fieldDisplay.value) return
+  displayWriteRevision++
+  fieldDisplay.value.views[view] = keys
+}
+
 async function load({ keepBoard = false, reportError = true } = {}) {
   if (!keepBoard) loading.value = true
   loadError.value = ''
   const startedAt = fieldWriteRevision
+  const displayStartedAt = displayWriteRevision
   try {
     const [details, data] = await Promise.all([getProject(props.projectId), getProjectBoard(props.projectId)])
     if (fieldWriteRevision !== startedAt) {
@@ -104,6 +120,9 @@ async function load({ keepBoard = false, reportError = true } = {}) {
         const write = recentFieldWrites.get(task.id)
         if (write && write.revision > startedAt) task.fields = write.fields
       }
+    }
+    if (displayWriteRevision !== displayStartedAt && data.fieldDisplay && fieldDisplay.value) {
+      data.fieldDisplay.views = fieldDisplay.value.views
     }
     project.value = details
     board.value = data
@@ -468,28 +487,36 @@ onMounted(load)
         <div class="board-header">
           <h2 id="board-title" class="page-title" tabindex="-1">{{ project.name }}</h2>
           <div class="board-view-controls">
-            <div class="board-view-switch" role="group" aria-label="Представление проекта">
-              <button class="button" type="button" aria-controls="project-kanban"
-                :aria-pressed="view === 'board'" @click="view = 'board'">
-                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" aria-hidden="true">
-                  <path d="M5 3v18m7-18v18m7-18v18" />
-                </svg>
-                Доска
-              </button>
-              <button id="show-task-list" class="button" type="button" aria-controls="project-task-list"
-                :aria-pressed="view === 'list'" @click="endDrag(); view = 'list'">
-                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
-                  <path d="M9 5h12M9 12h12M9 19h12M3 5h2M3 12h2M3 19h2" />
-                </svg>
-                Список
-              </button>
+            <div class="board-view-options">
+              <div class="board-view-switch" role="group" aria-label="Представление проекта">
+                <button class="button" type="button" aria-controls="project-kanban"
+                  :aria-pressed="view === 'board'" @click="view = 'board'">
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" aria-hidden="true">
+                    <path d="M5 3v18m7-18v18m7-18v18" />
+                  </svg>
+                  Доска
+                </button>
+                <button id="show-task-list" class="button" type="button" aria-controls="project-task-list"
+                  :aria-pressed="view === 'list'" @click="endDrag(); view = 'list'">
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+                    <path d="M9 5h12M9 12h12M9 19h12M3 5h2M3 12h2M3 19h2" />
+                  </svg>
+                  Список
+                </button>
+              </div>
+              <ProjectViewFields v-if="fieldDisplay" :project-id="projectId" :account-id="userId" :view="view"
+                :definitions="fieldDisplay.definitions" :selected-keys="currentFieldKeys" :can-manage="canManage"
+                @saved="acceptDisplaySettings" @unavailable="markUnavailable"
+                @unauthenticated="emit('unauthenticated')" @session-changed="emit('session-changed')" />
             </div>
             <button v-if="canManage && view === 'board'" id="add-section" class="button" type="button"
+              aria-label="Добавить колонку"
               :disabled="pending || !!inlineEditing" @click="beginInline({ kind: 'new-section' }, 'add-section')">
               <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true">
                 <path d="M12 5v14M5 12h14" />
               </svg>
-              Добавить колонку
+              <span class="add-section-label">Добавить колонку</span>
+              <span class="add-section-compact" aria-hidden="true">Колонка</span>
             </button>
           </div>
         </div>
@@ -528,6 +555,7 @@ onMounted(load)
             </button>
 
             <TaskCard v-for="task in section.tasks" :key="task.id" :task="task" :disabled="pending"
+              :field-keys="boardFieldKeys"
               :selected="activeTask?.task.id === task.id"
               :class="{ 'drop-before': dropTarget?.beforeTaskId === task.id }"
               :draggable="!pending && !inlineEditing"
@@ -543,6 +571,7 @@ onMounted(load)
         </div>
         <div id="project-task-list" v-show="view === 'list'">
           <TaskList v-if="view === 'list'" :sections="board.sections" :selected-id="activeTask?.task.id"
+            :field-keys="listFieldKeys"
             :disabled="pending" @open="(taskId) => openTask({ kind: 'view-task', taskId }, 'task-title-' + taskId)"
             @action="(kind, taskId) => openTask({ kind, taskId }, 'task-actions-' + taskId)" />
         </div>
@@ -665,6 +694,17 @@ onMounted(load)
   flex-wrap: wrap;
   gap: 0.5rem;
 }
+
+.board-view-options {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0.65rem;
+  min-width: 0;
+  max-width: 100%;
+}
+
+.add-section-compact { display: none; }
 
 .board-header h2 {
   min-width: 0;
@@ -844,5 +884,21 @@ onMounted(load)
   .board-task-copy {
     margin-top: 0.4rem;
   }
+}
+
+@media (max-width: 28rem) {
+  .board-view-controls:has(#add-section),
+  .board-view-controls:has(#add-section) .board-view-options {
+    column-gap: 0.35rem;
+  }
+
+  .board-view-controls:has(#add-section) .board-view-switch .button {
+    min-width: 4.7rem;
+    padding-inline: 0.25rem;
+  }
+
+  #add-section { gap: 0.25rem; padding-inline: 0.35rem; }
+  .add-section-label { display: none; }
+  .add-section-compact { display: inline; }
 }
 </style>

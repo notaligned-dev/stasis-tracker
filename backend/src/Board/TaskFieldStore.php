@@ -11,6 +11,7 @@ use Doctrine\DBAL\Connection;
 final class TaskFieldStore
 {
     public const DEADLINE = 'deadline';
+    public const DEADLINE_DEFINITION = ['key' => self::DEADLINE, 'name' => 'Срок', 'type' => 'date'];
 
     public function __construct(private Connection $connection)
     {
@@ -57,7 +58,7 @@ final class TaskFieldStore
         $fields = [];
         foreach ($rows as $row) {
             $taskId = (int) $row['task_id'];
-            $fields[$taskId] ??= [['key' => self::DEADLINE, 'name' => 'Срок', 'type' => 'date', 'value' => $row['deadline']]];
+            $fields[$taskId] ??= [self::DEADLINE_DEFINITION + ['value' => $row['deadline']]];
             if (null !== $row['id']) {
                 $fields[$taskId][] = ProjectTaskFields::definition($row) + ['value' => $row['value']];
             }

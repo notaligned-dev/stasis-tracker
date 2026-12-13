@@ -3,6 +3,7 @@
 namespace App\Controller;
 
 use App\Board\Boards;
+use App\Board\TaskFieldDisplay;
 use App\Board\TaskFieldStore;
 use App\Entity\Project;
 use App\Entity\User;
@@ -24,6 +25,7 @@ final class BoardController
         private Boards $boards,
         private ProjectWriteGuard $writeGuard,
         private TaskFieldStore $taskFields,
+        private TaskFieldDisplay $fieldDisplay,
     ) {
     }
 
@@ -48,9 +50,26 @@ final class BoardController
                 unset($task);
             }
             unset($section);
+            $board['fieldDisplay'] = $this->fieldDisplay->read($project->getId(), $user->getId());
         }
 
         return $this->respond($board);
+    }
+
+    #[Route('/board/fields/{view}', requirements: ['view' => 'board|list'], methods: ['PATCH'])]
+    public function saveFieldDisplay(#[CurrentUser] ?User $user, string $id, string $view, Request $request): JsonResponse
+    {
+        $project = $this->resolveProject($user, $id, $request);
+        if ($project instanceof JsonResponse) {
+            return $project;
+        }
+        $input = json_decode($request->getContent());
+        if (!$input instanceof \stdClass || ['keys'] !== array_keys(get_object_vars($input))
+            || !is_array($input->keys) || !$this->fieldDisplay->replace($project->getId(), $user->getId(), $view, $input->keys)) {
+            return $this->error('invalid_field_display', Response::HTTP_UNPROCESSABLE_ENTITY);
+        }
+
+        return $this->respond(['keys' => $input->keys]);
     }
 
     #[Route('/sections', methods: ['POST'])]
