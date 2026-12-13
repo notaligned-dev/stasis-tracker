@@ -67,10 +67,10 @@ final class TaskFieldStore
         return $fields;
     }
 
-    public function lockVisibleTask(int $taskId, int $accountId): bool
+    public function lockEditableTask(int $taskId, int $accountId): bool
     {
-        return false !== $this->connection->fetchOne(TaskVisibility::CTE.<<<'SQL'
-            SELECT task.id FROM task JOIN visible_task ON visible_task.task_id = task.id FOR NO KEY UPDATE OF task
+        return false !== $this->connection->fetchOne(TaskVisibility::EDITABLE.<<<'SQL'
+            SELECT id FROM editable_task
             SQL, TaskVisibility::parameters($taskId, $accountId));
     }
 

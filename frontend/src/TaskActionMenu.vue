@@ -1,16 +1,17 @@
 <script setup lang="ts">
 import { nextTick, onUnmounted, ref } from 'vue'
 
-export type TaskMenuAction = 'move-task' | 'place-task' | 'remove-placement'
+export type TaskMenuAction = 'move-task' | 'place-task' | 'remove-placement' | 'archive-task'
 
 const props = withDefaults(defineProps<{ taskId: number; taskName: string; disabled: boolean; idPrefix?: string }>(), {
   idPrefix: 'task',
 })
 const emit = defineEmits<{ select: [action: TaskMenuAction] }>()
-const actions: { value: TaskMenuAction; label: string }[] = [
+const actions: { value: TaskMenuAction; label: string; hint?: string }[] = [
   { value: 'move-task', label: 'Переместить' },
   { value: 'place-task', label: 'Добавить в другой проект' },
-  { value: 'remove-placement', label: 'Убрать с доски' },
+  { value: 'remove-placement', label: 'Убрать с доски', hint: 'Снять размещение в этом проекте' },
+  { value: 'archive-task', label: 'Архивировать задачу', hint: 'Перенести задачу целиком в архив' },
 ]
 const root = ref<HTMLElement | null>(null)
 const trigger = ref<HTMLButtonElement | null>(null)
@@ -113,8 +114,11 @@ onUnmounted(removeListeners)
     </button>
     <div v-if="open" :id="idPrefix + '-menu-' + taskId" ref="menu" class="menu-panel" role="menu"
       :aria-labelledby="idPrefix + '-actions-' + taskId" @keydown="handleMenuKey">
-      <button v-for="action in actions" :key="action.value" type="button" role="menuitem" tabindex="-1"
-        @click="select(action.value)">{{ action.label }}</button>
+      <button v-for="action in actions" :key="action.value" type="button" role="menuitem" tabindex="-1" :aria-label="action.label"
+        :aria-describedby="action.hint ? idPrefix + '-hint-' + taskId + '-' + action.value : undefined" @click="select(action.value)">
+        {{ action.label }}{{ action.hint ? '…' : '' }}
+        <small v-if="action.hint" :id="idPrefix + '-hint-' + taskId + '-' + action.value">{{ action.hint }}</small>
+      </button>
     </div>
   </div>
 </template>
@@ -124,7 +128,7 @@ onUnmounted(removeListeners)
   position: fixed;
   z-index: 2;
   display: grid;
-  width: min(15rem, calc(100vw - 1rem));
+  width: min(20rem, calc(100vw - 1rem));
   padding: 0.3rem;
   border: 1px solid var(--color-border);
   border-radius: 0.65rem;
@@ -148,4 +152,6 @@ onUnmounted(removeListeners)
 .menu-panel button:is(:hover, :focus-visible) {
   background: var(--color-hover);
 }
+.menu-panel small { display: block; margin-top: .25rem; color: var(--color-muted); }
+.menu-panel button:has(small) { border-top: 1px solid var(--color-border); min-height: 3.3rem; }
 </style>

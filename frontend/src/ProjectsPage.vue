@@ -199,6 +199,7 @@ onMounted(load)
     <div v-if="!isDetail || project" class="projects-heading">
       <h2 class="page-title">{{ isDetail ? project?.name : 'Проекты' }}</h2>
       <div v-if="project && projectId && !isFieldSettings" class="project-heading-actions">
+        <a class="button project-archive-link" :href="'/projects/' + projectId + '/archive'">Архив задач</a>
         <a v-if="canEdit" class="button" :href="'/projects/' + projectId + '/task-fields'">Поля задач</a>
         <a class="button button-primary" :href="'/projects/' + projectId + '/board'">Открыть доску</a>
       </div>
@@ -429,6 +430,8 @@ onMounted(load)
 }
 
 @media (max-width: 46rem) {
+  .project-heading-actions .button-primary { order: -1; }
+  .project-archive-link { order: 1; }
   .projects-grid {
     grid-template-columns: minmax(0, 1fr);
   }

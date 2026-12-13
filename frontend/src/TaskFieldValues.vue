@@ -1,9 +1,10 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref, useId, watch } from 'vue'
 import { listTaskFields, ProjectRequestError, type TaskField } from './projectApi'
+import { fieldDisplayValue } from './taskFieldDisplay'
 import type { TaskFieldWrite } from './taskFieldWrites'
 
-const props = defineProps<{ taskId: number; initial?: TaskField[]; write?: TaskFieldWrite }>()
+const props = defineProps<{ taskId: number; initial?: TaskField[]; write?: TaskFieldWrite; readOnly?: boolean }>()
 const emit = defineEmits<{
   values: [taskId: number, fields: TaskField[]]
   save: [taskId: number, field: TaskField, value: string | null]
@@ -44,7 +45,7 @@ async function load() {
 }
 
 function save(field: TaskField, value: string | null) {
-  if (pending.value || (field.value === value && failed.value?.change.field.key !== field.key)) return
+  if (props.readOnly || pending.value || (field.value === value && failed.value?.change.field.key !== field.key)) return
   emit('save', props.taskId, field, value)
 }
 
@@ -68,14 +69,15 @@ onBeforeUnmount(() => controller.abort())
 </script>
 
 <template>
-  <section class="task-field-values" :aria-labelledby="id" :aria-busy="pending">
+  <section class="task-field-values" :class="{ 'read-only-fields': readOnly }" :aria-labelledby="id" :aria-busy="pending">
     <h3 :id="id">Поля задачи</h3>
     <div v-for="field in fields" :key="field.key" class="task-field-row">
-      <label :for="id + '-' + field.key">
+      <component :is="readOnly ? 'span' : 'label'" class="task-field-label" :for="readOnly ? undefined : id + '-' + field.key">
         {{ field.name }}
         <small v-if="fields.some(other => other.name === field.name && other.key !== field.key)">{{ field.key }}</small>
-      </label>
-      <div class="task-field-control" :class="{ 'can-clear': field.value !== null, 'date-control': field.type === 'date' }">
+      </component>
+      <span v-if="readOnly" class="task-field-value">{{ fieldDisplayValue(field) || '—' }}</span>
+      <div v-else class="task-field-control" :class="{ 'can-clear': field.value !== null, 'date-control': field.type === 'date' }">
         <input :id="id + '-' + field.key" v-model="drafts[field.key]" :type="field.type" lang="ru"
           :min="field.type === 'date' ? '0001-01-01' : undefined"
           :max="field.type === 'date' ? '9999-12-31' : undefined"
@@ -104,6 +106,7 @@ onBeforeUnmount(() => controller.abort())
   padding-block: 0.75rem 0.25rem;
   border-top: 1px solid var(--color-border);
 }
+.task-field-values.read-only-fields { --field-label-size: minmax(0, 10rem); }
 
 h3 { margin: 0 0 0.25rem; font-size: 1rem; }
 
@@ -114,8 +117,9 @@ h3 { margin: 0 0 0.25rem; font-size: 1rem; }
   gap: 0.55rem;
 }
 
-label { color: var(--color-muted); font-weight: 600; font-size: 0.875rem; overflow-wrap: anywhere; }
-label small { display: block; font-weight: normal; }
+.task-field-label { color: var(--color-muted); font-weight: 600; font-size: 0.875rem; overflow-wrap: anywhere; }
+.task-field-label small { display: block; font-weight: normal; }
+.task-field-value { font-size: 0.875rem; font-weight: 600; white-space: pre-wrap; }
 
 .task-field-control { position: relative; min-width: 0; width: min(100%, 17.5rem); }
 
@@ -156,6 +160,7 @@ input::placeholder { color: var(--color-muted); opacity: 1; }
 
 @media (max-width: 46rem) {
   .task-field-values { --field-label-size: minmax(0, 31%); }
+  .task-field-values.read-only-fields { --field-label-size: minmax(0, 40%); }
   .task-field-control input { min-height: 2.65rem; }
 }
 </style>

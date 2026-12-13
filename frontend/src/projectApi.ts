@@ -15,7 +15,9 @@ export type TaskPlacement = {
   position: number
   key?: string
 }
-export type TaskDetails = Pick<BoardTask, 'id' | 'name' | 'description'> & { placements: TaskPlacement[] }
+export type TaskDetails = Pick<BoardTask, 'id' | 'name' | 'description'> & { placements: TaskPlacement[]; archivedAt?: string }
+export type ArchivedTask = { id: number; name: string; key?: string; sectionName: string; archivedAt: string }
+export type TaskArchiveAction = 'archive' | 'archive-last' | 'unplace'
 export type TaskComment = {
   id: number
   author: { id: number; login: string }
@@ -33,7 +35,7 @@ export type TaskHistoryValues = {
   field?: TaskField
 }
 export type TaskHistoryEvent = {
-  operation: 'created' | 'updated' | 'moved' | 'placement_added' | 'placement_removed'
+  operation: 'created' | 'updated' | 'moved' | 'placement_added' | 'placement_removed' | 'archived' | 'restored'
   author: { id: number; login: string | null }
   createdAt: string
   project: { id: number; name: string } | null
@@ -177,6 +179,24 @@ export function getTaskById(taskId: string, signal: AbortSignal): Promise<TaskDe
   return fetch('/api/tasks/' + taskId, { cache: 'no-store', signal }).then(json<TaskDetails>)
 }
 
+export function getArchivedTasks(projectId: string, signal: AbortSignal): Promise<{ projectName: string; tasks: ArchivedTask[] }> {
+  return fetch(collection + '/' + projectId + '/archived-tasks', { cache: 'no-store', signal })
+    .then(json<{ projectName: string; tasks: ArchivedTask[] }>)
+}
+
+export function prepareArchiveAction(projectId: string, taskId: number, unplace: boolean, signal: AbortSignal): Promise<{ action: TaskArchiveAction; placements: TaskPlacement[] }> {
+  return fetch(collection + '/' + projectId + '/tasks/' + taskId + '/archive-options?intent=' + (unplace ? 'unplace' : 'archive'),
+    { cache: 'no-store', signal }).then(json<{ action: TaskArchiveAction; placements: TaskPlacement[] }>)
+}
+
+export function archiveTask(taskId: number, accountId: number, placements: TaskPlacement[]): Promise<{ id: number }> {
+  return writeProject('/api/tasks/' + taskId + '/archive', 'POST', { projectIds: placements.map(({ projectId }) => projectId) }, accountId)
+}
+
+export function restoreTask(taskId: number, accountId: number): Promise<{ id: number }> {
+  return writeProject('/api/tasks/' + taskId + '/archive', 'DELETE', undefined, accountId)
+}
+
 export function listTaskComments(taskId: number, signal: AbortSignal): Promise<TaskComment[]> {
   return fetch('/api/tasks/' + taskId + '/comments', { cache: 'no-store', signal }).then(json<TaskComment[]>)
 }
@@ -198,8 +218,8 @@ export function placeTask(projectId: string, taskId: number, targetProjectId: nu
   return writeProject(collection + '/' + projectId + '/tasks/' + taskId + '/placements', 'POST', { targetProjectId, sectionId })
 }
 
-export function removePlacement(projectId: string, taskId: number): Promise<{ id: number }> {
-  return writeProject(collection + '/' + projectId + '/tasks/' + taskId + '/placement', 'DELETE')
+export function removePlacement(projectId: string, taskId: number, accountId?: number): Promise<{ id: number }> {
+  return writeProject(collection + '/' + projectId + '/tasks/' + taskId + '/placement', 'DELETE', undefined, accountId)
 }
 
 export function moveTask(projectId: string, taskId: number, sectionId: number, beforeTaskId: number | null): Promise<BoardTask> {

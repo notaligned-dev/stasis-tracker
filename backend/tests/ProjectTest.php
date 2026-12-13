@@ -550,7 +550,7 @@ final class ProjectTest extends WebTestCase
         self::assertSame(['error' => 'invalid_placement'], $this->request('POST', $sourceTask.'/placements', 400, ['targetProjectId' => (int) basename($source), 'sectionId' => $sourceSection], $csrf));
         self::assertSame(['error' => 'invalid_placement'], $this->request('POST', $sourceTask.'/placements', 400, ['targetProjectId' => (string) $targetId, 'sectionId' => $targetSection], $csrf));
         self::assertSame(['error' => 'section_not_found'], $this->request('POST', $sourceTask.'/placements', 404, ['targetProjectId' => $targetId, 'sectionId' => $sourceSection], $csrf));
-        self::assertSame(['error' => 'last_accessible_placement'], $this->request('DELETE', $sourceTask.'/placement', 409, headers: $csrf));
+        self::assertSame(['error' => 'archive_required'], $this->request('DELETE', $sourceTask.'/placement', 409, headers: $csrf));
 
         $placement = array_replace($task, ['sectionId' => $targetSection, 'position' => 1]);
         self::assertSame($placement, $this->request('POST', $sourceTask.'/placements', 201, $link, $csrf));
@@ -573,7 +573,7 @@ final class ProjectTest extends WebTestCase
         self::assertSame(['error' => 'task_not_found'], $this->request('GET', $targetTask, 404, headers: $owner));
         self::assertSame([$blocker], $this->request('GET', $target.'/board', 200, headers: $member)['sections'][1]['tasks']);
         self::assertSame($task, $this->request('GET', $sourceTask, 200, headers: $owner));
-        self::assertSame(['error' => 'last_accessible_placement'], $this->request('DELETE', $sourceTask.'/placement', 409, headers: $owner));
+        self::assertSame(['error' => 'archive_required'], $this->request('DELETE', $sourceTask.'/placement', 409, headers: $owner));
         self::assertSame($task, $this->request('GET', $sourceTask, 200, headers: $owner));
     }
 
@@ -598,7 +598,6 @@ final class ProjectTest extends WebTestCase
         $toOther = ['targetProjectId' => (int) basename($other), 'sectionId' => $otherSection];
         $missingProject = ['error' => 'project_not_found'];
         $missingTask = ['error' => 'task_not_found'];
-        $last = ['error' => 'last_accessible_placement'];
 
         self::assertSame($missingProject, $this->request('POST', $sourceTask.'/placements', 404, $toOther, $member));
         $this->request('POST', $source.'/members', 200, ['login' => $memberLogin], $owner);
@@ -608,7 +607,7 @@ final class ProjectTest extends WebTestCase
         self::assertSame($missingTask, $this->request('POST', $other.'/tasks/'.$task['id'].'/placements', 404, [
             'targetProjectId' => (int) basename($source), 'sectionId' => $sourceSection,
         ], $member));
-        self::assertSame($last, $this->request('DELETE', $sourceTask.'/placement', 409, headers: $member));
+        self::assertSame(['error' => 'archive_required'], $this->request('DELETE', $sourceTask.'/placement', 409, headers: $member));
 
         $this->request('POST', $target.'/members', 200, ['login' => $memberLogin], $owner);
         self::assertSame($placement, $this->request('POST', $sourceTask.'/placements', 201, $toTarget, $owner));
@@ -625,9 +624,55 @@ final class ProjectTest extends WebTestCase
             self::assertSame($missingProject, $this->request('POST', $sourceTask.'/placements', 404, $toTarget, $write));
             self::assertSame($missingProject, $this->request('POST', $targetTask.'/placements', 404, $toOther, $write));
             self::assertSame($missingProject, $this->request('DELETE', $targetTask.'/placement', 404, headers: $write));
-            self::assertSame($last, $this->request('DELETE', $sourceTask.'/placement', 409, headers: $write));
+            self::assertSame(['error' => 'task_action_unavailable'], $this->request('DELETE', $sourceTask.'/placement', 409, headers: $write));
         }
         self::assertSame($placement, $this->request('GET', $targetTask, 200, headers: $owner));
+    }
+
+    public function testArchivePreservesSharedTaskAndLocksWritesAfterMembershipChanges(): void
+    {
+        $owner = ['HTTP_AUTHORIZATION' => 'Bearer '.$this->createAccount()[2]];
+        [$memberId, $memberLogin, $memberToken] = $this->createAccount();
+        $member = ['HTTP_AUTHORIZATION' => 'Bearer '.$memberToken];
+        $source = $this->createProjectForBoard($owner);
+        $target = $this->createProjectForBoard($owner);
+        $sourceColumn = $this->request('GET', $source.'/board', 200, headers: $owner)['sections'][0]['id'];
+        $targetColumn = $this->request('GET', $target.'/board', 200, headers: $owner)['sections'][1]['id'];
+        $task = $this->request('POST', $source.'/tasks', 201, ['name' => 'Архивная общая задача', 'sectionId' => $sourceColumn], $owner);
+        $id = $task['id'];
+        $this->taskIds[] = $id;
+        $global = '/api/tasks/'.$id;
+        $local = $source.'/tasks/'.$id;
+        $placement = ['targetProjectId' => (int) basename($target), 'sectionId' => $targetColumn];
+        $this->request('POST', $local.'/placements', 201, $placement, $owner);
+        $this->request('POST', $source.'/members', 200, ['login' => $memberLogin], $owner);
+        $this->request('POST', $target.'/members', 200, ['login' => $memberLogin], $owner);
+        $this->request('PATCH', $global.'/fields/deadline', 200, ['value' => '2026-12-22'], $member);
+        $comment = $this->request('POST', $global.'/comments', 201, ['text' => 'Общий комментарий'], $member);
+        $before = $this->request('GET', $global, 200, headers: $member);
+
+        $this->request('DELETE', $target.'/members/'.$memberId, 200, headers: $owner);
+        self::assertSame(['error' => 'task_action_unavailable'], $this->request('POST', $global.'/archive', 409, headers: $member));
+        $this->request('POST', $global.'/archive', 200, headers: $owner);
+        self::assertSame([], $this->request('GET', $source.'/board?query=Архивная', 200, headers: $owner)['taskOrder']);
+        self::assertSame([], $this->request('GET', $target.'/board', 200, headers: $owner)['sections'][1]['tasks']);
+        self::assertSame([$id], array_column($this->request('GET', $source.'/archived-tasks', 200, headers: $member)['tasks'], 'id'));
+        $visible = $this->request('GET', $global, 200, headers: $member);
+        self::assertIsString($visible['archivedAt']);
+        self::assertSame([$before['placements'][0]], $visible['placements']);
+        self::assertSame([$comment], $this->request('GET', $global.'/comments', 200, headers: $member));
+        self::assertSame('archived', $this->request('GET', $global.'/history', 200, headers: $member)['events'][0]['operation']);
+        $this->request('PATCH', $local, 404, ['name' => 'Попытка правки'], $owner);
+        $this->request('PATCH', $local.'/placement', 404, ['sectionId' => $sourceColumn], $owner);
+        $this->request('POST', $local.'/placements', 404, $placement, $owner);
+        $this->request('DELETE', $local.'/placement', 404, headers: $owner);
+        $this->request('PATCH', $global.'/fields/deadline', 404, ['value' => null], $owner);
+        $this->request('POST', $global.'/comments', 404, ['text' => 'Попытка записи'], $owner);
+        self::assertSame(['error' => 'task_action_unavailable'], $this->request('DELETE', $global.'/archive', 409, headers: $member));
+        $this->request('POST', $target.'/members', 200, ['login' => $memberLogin], $owner);
+        $this->request('DELETE', $global.'/archive', 200, headers: $member);
+        self::assertSame($before, $this->request('GET', $global, 200, headers: $member));
+        self::assertSame('restored', $this->request('GET', $global.'/history', 200, headers: $member)['events'][0]['operation']);
     }
 
     public function testMovesUseTheChosenColumnAndKeepOtherPlacementsIndependent(): void
@@ -1285,7 +1330,7 @@ final class ProjectTest extends WebTestCase
             'moveTask' => [$projectId, $x, $left, $b],
             'createTask' => [$projectId, $right, 'New', ''],
             'placeTask' => [$otherId, $external, $projectId, $right],
-            'removePlacement' => [$projectId, $x, [$projectId, $otherId]],
+            'removePlacement' => [$projectId, $x],
         };
         $args[] = $authorId;
         $connectionParams = $this->connection->getParams();

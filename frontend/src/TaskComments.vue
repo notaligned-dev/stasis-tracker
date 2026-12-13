@@ -2,7 +2,7 @@
 import { nextTick, onBeforeUnmount, ref, watch } from 'vue'
 import { addTaskComment, listTaskComments, ProjectRequestError, type TaskComment } from './projectApi'
 
-const props = withDefaults(defineProps<{ taskId: number; accountId: number; inPanel?: boolean; active?: boolean }>(), {
+const props = withDefaults(defineProps<{ taskId: number; accountId: number; inPanel?: boolean; active?: boolean; readOnly?: boolean }>(), {
   active: true,
 })
 const emit = defineEmits<{ unauthenticated: [] }>()
@@ -55,7 +55,7 @@ async function loadComments() {
 }
 
 async function send() {
-  if (!props.active || !ready.value || pending.value || !draft.value.trim()) return
+  if (props.readOnly || !props.active || !ready.value || pending.value || !draft.value.trim()) return
   pending.value = true
   sendError.value = ''
   try {
@@ -123,7 +123,7 @@ onBeforeUnmount(() => {
       </ol>
     </div>
 
-    <form class="form-stack comment-form" aria-label="Новый комментарий" :aria-busy="pending" @submit.prevent="send">
+    <form v-if="!readOnly" class="form-stack comment-form" aria-label="Новый комментарий" :aria-busy="pending" @submit.prevent="send">
       <textarea v-model="draft" aria-label="Комментарий" placeholder="Написать комментарий…" :readonly="pending" rows="2" />
       <p v-if="sendError" class="message" role="alert">{{ sendError }}</p>
       <button class="button button-primary" type="submit" :disabled="!ready || pending || !draft.trim()">

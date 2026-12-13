@@ -23,7 +23,7 @@ final class TaskFields
     public function change(int $taskId, int $accountId, string $key, \stdClass $input): ?array
     {
         return $this->connection->transactional(function () use ($taskId, $accountId, $key, $input): ?array {
-            if (!$this->store->lockVisibleTask($taskId, $accountId) || null === $fields = $this->list($taskId, $accountId)) {
+            if (!$this->store->lockEditableTask($taskId, $accountId) || null === $fields = $this->list($taskId, $accountId)) {
                 return null;
             }
             $field = array_column($fields, null, 'key')[$key] ?? null;

@@ -32,11 +32,11 @@ final class TaskCommentStore
 
     public function create(int $taskId, int $accountId, string $text, TaskCommentSource $source): ?array
     {
-        $row = $this->connection->fetchAssociative(TaskVisibility::CTE.<<<'SQL'
+        $row = $this->connection->fetchAssociative(TaskVisibility::EDITABLE.<<<'SQL'
             ,
             inserted AS (
                 INSERT INTO task_comment (task_id, author_id, text, source)
-                SELECT task_id, :author_id, :text, :source FROM visible_task
+                SELECT id, :author_id, :text, :source FROM editable_task
                 RETURNING id, author_id, created_at, text, source
             )
             SELECT inserted.*, account.login

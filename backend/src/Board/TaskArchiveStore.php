@@ -1,0 +1,75 @@
+<?php
+
+declare(strict_types=1);
+
+namespace App\Board;
+
+use Doctrine\DBAL\Connection;
+
+final class TaskArchiveStore
+{
+    public function __construct(private Connection $connection)
+    {
+    }
+
+    public function list(int $projectId, int $accountId): ?array
+    {
+        $rows = $this->connection->fetchAllAssociative(TaskVisibility::PROJECTS.<<<'SQL'
+            SELECT visible_projects.name AS project_name, visible_projects.code, archived.*
+            FROM visible_projects
+            LEFT JOIN LATERAL (
+                SELECT task.id, task.name, task.archived_at, section.name AS section_name
+                FROM task_placement placement
+                JOIN task ON task.id = placement.task_id AND task.archived_at IS NOT NULL
+                JOIN board_section section ON section.project_id = placement.project_id AND section.id = placement.section_id
+                WHERE placement.project_id = visible_projects.id
+            ) archived ON TRUE
+            WHERE visible_projects.id = :project_id
+            ORDER BY archived.archived_at DESC, archived.id DESC
+            SQL, ['project_id' => $projectId, 'owner_id' => $accountId, 'member_id' => $accountId]);
+        if ([] === $rows) {
+            return null;
+        }
+
+        $tasks = [];
+        foreach ($rows as $row) {
+            if (null !== $row['id']) {
+                $tasks[] = [
+                    'id' => (int) $row['id'], 'name' => $row['name'], 'sectionName' => $row['section_name'],
+                    'archivedAt' => self::archiveDate($row['archived_at']),
+                ] + (null === $row['code'] ? [] : ['key' => $row['code'].'-'.$row['id']]);
+            }
+        }
+
+        return ['projectName' => $rows[0]['project_name'], 'tasks' => $tasks];
+    }
+
+    public function lockArchiveState(int $taskId, int $accountId): string|null|false
+    {
+        return $this->connection->fetchOne(TaskVisibility::CTE.<<<'SQL'
+            SELECT task.archived_at FROM task JOIN visible_task ON visible_task.task_id = task.id FOR NO KEY UPDATE OF task
+            SQL, TaskVisibility::parameters($taskId, $accountId));
+    }
+
+    public function lockPlacementBoards(int $taskId): void
+    {
+        // Use the same board locks as reordering while the task lock freezes placement membership.
+        $this->connection->fetchFirstColumn(
+            'SELECT project.id FROM project JOIN task_placement placement ON placement.project_id = project.id
+             WHERE placement.task_id = ? ORDER BY project.id FOR NO KEY UPDATE OF project', [$taskId],
+        );
+    }
+
+    public function setArchived(int $taskId, bool $archived): void
+    {
+        $this->connection->executeStatement(
+            $archived ? 'UPDATE task SET archived_at = statement_timestamp() WHERE id = ?' : 'UPDATE task SET archived_at = NULL WHERE id = ?',
+            [$taskId],
+        );
+    }
+
+    public static function archiveDate(string $date): string
+    {
+        return (new \DateTimeImmutable($date))->setTimezone(new \DateTimeZone('UTC'))->format('Y-m-d\TH:i:s.uP');
+    }
+}

@@ -9,4 +9,6 @@ enum TaskHistoryOperation: string
     case Moved = 'moved';
     case PlacementAdded = 'placement_added';
     case PlacementRemoved = 'placement_removed';
+    case Archived = 'archived';
+    case Restored = 'restored';
 }

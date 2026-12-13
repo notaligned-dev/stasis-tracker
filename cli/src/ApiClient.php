@@ -59,6 +59,8 @@ final class ApiClient
                 'invalid_board_selection' => 'Проверьте параметры поиска, фильтров и сортировки.',
                 'saved_view_not_found' => 'Сохранённое представление недоступно.',
                 'ambiguous_saved_view' => 'Найдено несколько представлений с этим именем. Укажите --saved-view-id.',
+                'archive_required' => 'Это единственное размещение. Чтобы перенести задачу в архив, явно выполните tasks:archive <ID задачи>.',
+                'task_action_unavailable' => 'Не удалось выполнить действие. Проверьте текущее состояние задачи и попробуйте ещё раз.',
                 default => sprintf('API вернул HTTP %d.', $status),
             };
             throw new RuntimeException($message);

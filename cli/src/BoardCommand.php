@@ -14,6 +14,7 @@ final class BoardCommand extends ApiCommand
 {
     public const ACTIONS = [
         'projects:board' => 'Показать доску проекта с ID колонок и задач',
+        'projects:archived-tasks' => 'Показать архивные задачи проекта',
         'projects:sections:create' => 'Создать колонку',
         'projects:sections:rename' => 'Переименовать колонку',
         'tasks:create' => 'Добавить задачу в колонку проекта',
@@ -22,12 +23,19 @@ final class BoardCommand extends ApiCommand
         'tasks:place' => 'Разместить существующую задачу в другом проекте',
         'tasks:move' => 'Переместить карточку на доске проекта',
         'tasks:unplace' => 'Убрать размещение задачи с доски проекта',
+        'tasks:archive' => 'Перенести задачу целиком в архив',
+        'tasks:restore' => 'Вернуть архивную задачу в прежние колонки',
     ];
 
     public function __construct(private string $action, ApiClient $api)
     {
         parent::__construct($action, $api);
         $this->setDescription(self::ACTIONS[$action]);
+        if (in_array($action, ['tasks:archive', 'tasks:restore'], true)) {
+            $this->addArgument('task-id', InputArgument::REQUIRED, 'Числовой ID задачи');
+
+            return;
+        }
         if ('tasks:show' === $action) {
             $this->addArgument('reference', InputArgument::REQUIRED, 'Числовой ID задачи, ключ размещения или ID проекта при двух аргументах');
             $this->addArgument('task-id', InputArgument::OPTIONAL, 'Числовой ID задачи на выбранной доске');
@@ -75,12 +83,19 @@ final class BoardCommand extends ApiCommand
         if ('tasks:show' === $this->action) {
             return $this->showTask($input);
         }
+        if (in_array($this->action, ['tasks:archive', 'tasks:restore'], true)) {
+            $taskId = $this->argumentId($input, 'task-id', 'задачи');
+
+            return $this->taskReference($this->api->request('tasks:archive' === $this->action ? 'POST' : 'DELETE',
+                '/tasks/'.$taskId.'/archive'), $taskId);
+        }
         $path = '/projects/'.$this->argumentId($input, 'project-id', 'проекта');
         $sections = $path.'/sections';
         $tasks = $path.'/tasks';
 
         return match ($this->action) {
             'projects:board' => $this->board($this->api->request('GET', $path.'/board'.$this->boardQuery($input))),
+            'projects:archived-tasks' => $this->archivedTasks($this->api->request('GET', $path.'/archived-tasks')),
             'projects:sections:create' => $this->section($this->api->request(
                 'POST', $sections, 201, ['name' => $input->getArgument('name')],
             )),
@@ -107,7 +122,17 @@ final class BoardCommand extends ApiCommand
         if ('tasks:unplace' === $this->action) {
             return 'Размещение задачи убрано (ID '.$data['id'].')';
         }
+        if (in_array($this->action, ['tasks:archive', 'tasks:restore'], true)) {
+            $label = 'tasks:archive' === $this->action ? 'Задача архивирована' : 'Задача восстановлена';
+
+            return $label.' (ID '.$data['id'].')';
+        }
         $title = static fn (array $item): string => sprintf('%s (%s)', $item['name'], $item['key'] ?? 'ID '.$item['id']);
+        if ('projects:archived-tasks' === $this->action) {
+            return implode(PHP_EOL, ['Архив задач проекта «'.$data['projectName'].'»', ...array_map(
+                static fn (array $task): string => $title($task).' / '.$task['sectionName'].' / '.$task['archivedAt'], $data['tasks'],
+            )]);
+        }
         if ('projects:board' === $this->action) {
             if ('list' === ($data['layout'] ?? null)) {
                 $tasks = array_column(array_merge(...array_column($data['sections'], 'tasks')), null, 'id');
@@ -127,6 +152,9 @@ final class BoardCommand extends ApiCommand
         }
 
         $lines = [$title($data)];
+        if (isset($data['archivedAt'])) {
+            $lines[] = 'В архиве с '.$data['archivedAt'];
+        }
         if (isset($data['sectionId'])) {
             $lines[] = 'Колонка (ID '.$data['sectionId'].')';
         }
@@ -173,17 +201,40 @@ final class BoardCommand extends ApiCommand
                 + $this->placementFields($placement, $placement->sectionName);
         }
 
-        return $identity + ['description' => $data->description, 'placements' => $placements];
+        return $identity + ['description' => $data->description, 'placements' => $placements]
+            + (is_string($data->archivedAt ?? null) ? ['archivedAt' => $data->archivedAt] : []);
     }
 
     private function removePlacement(string $tasksPath, int $taskId): array
     {
-        $data = $this->api->request('DELETE', $tasksPath.'/'.$taskId.'/placement');
+        return $this->taskReference($this->api->request('DELETE', $tasksPath.'/'.$taskId.'/placement'), $taskId);
+    }
+
+    private function taskReference(mixed $data, int $taskId): array
+    {
         if ($taskId !== ($data->id ?? null)) {
             throw new RuntimeException('API вернул JSON в неожиданном формате.');
         }
 
         return ['id' => $taskId];
+    }
+
+    private function archivedTasks(mixed $data): array
+    {
+        if (!is_string($data->projectName ?? null) || !is_array($data->tasks ?? null)) {
+            throw new RuntimeException('API вернул JSON архива в неожиданном формате.');
+        }
+        $tasks = [];
+        foreach ($data->tasks as $task) {
+            if (!is_string($task->sectionName ?? null) || !is_string($task->archivedAt ?? null)
+                || (isset($task->key) && !is_string($task->key))) {
+                throw new RuntimeException('API вернул JSON архива в неожиданном формате.');
+            }
+            $tasks[] = $this->section($task) + ['sectionName' => $task->sectionName, 'archivedAt' => $task->archivedAt]
+                + (isset($task->key) ? ['key' => $task->key] : []);
+        }
+
+        return ['projectName' => $data->projectName, 'tasks' => $tasks];
     }
 
     private function moveTask(string $tasksPath, InputInterface $input): array

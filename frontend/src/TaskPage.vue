@@ -1,16 +1,20 @@
 <script setup lang="ts">
-import { onBeforeUnmount, onMounted, ref } from 'vue'
-import { getTaskById, ProjectRequestError, type TaskDetails, type TaskField } from './projectApi'
+import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
+import { getTaskById, ProjectRequestError, restoreTask, type TaskDetails, type TaskField } from './projectApi'
 import TaskCopyActions from './TaskCopyActions.vue'
 import TaskDiscussionTabs from './TaskDiscussionTabs.vue'
 import TaskFieldValues from './TaskFieldValues.vue'
 import { useTaskFieldWrites } from './taskFieldWrites'
 
-const props = defineProps<{ taskId: string; accountId: number }>()
+const props = defineProps<{ taskId: string; accountId: number; archiveProjectId?: string }>()
 const emit = defineEmits<{ unauthenticated: []; 'session-changed': [] }>()
 const task = ref<TaskDetails | null>(null)
 const loading = ref(true)
 const missing = ref(false)
+const restoring = ref(false)
+const restoreError = ref('')
+const origin = computed(() => task.value?.placements.find(placement => String(placement.projectId) === props.archiveProjectId)
+  ?? task.value?.placements[0])
 const historyRevision = ref(0)
 const taskFields = ref<TaskField[]>()
 const fieldWrites = useTaskFieldWrites(props.accountId, (taskId, fields) => {
@@ -28,10 +32,16 @@ function acceptFields(taskId: number, fields: TaskField[]) {
 
 async function loadTask() {
   loading.value = true
+  taskFields.value = undefined
+  missing.value = false
   try {
-    task.value = await getTaskById(props.taskId, controller.signal)
+    const result = await getTaskById(props.taskId, controller.signal)
+    task.value = props.archiveProjectId && !result.placements.some(placement => String(placement.projectId) === props.archiveProjectId)
+      ? null : result
+    missing.value = task.value === null
   } catch (error) {
     if (controller.signal.aborted) return
+    task.value = null
     if (error instanceof ProjectRequestError) {
       if (error.status === 401) emit('unauthenticated')
       if (error.status === 404) missing.value = true
@@ -41,35 +51,76 @@ async function loadTask() {
   }
 }
 
-onMounted(loadTask)
+async function restore() {
+  if (!task.value?.archivedAt || !origin.value || restoring.value) return
+  restoring.value = true
+  restoreError.value = ''
+  try {
+    await restoreTask(task.value.id, props.accountId)
+    if (!controller.signal.aborted) {
+      window.location.assign('/projects/' + origin.value.projectId + '/board?restored=1')
+    }
+  } catch (failure) {
+    if (failure instanceof ProjectRequestError && failure.code === 'session_changed') emit('session-changed')
+    else if (failure instanceof ProjectRequestError && failure.status === 401) emit('unauthenticated')
+    else {
+      restoreError.value = 'Не удалось выполнить действие. Обновите страницу и попробуйте ещё раз.'
+      await loadTask()
+    }
+  } finally {
+    restoring.value = false
+  }
+}
+
+onMounted(() => loadTask())
 onBeforeUnmount(() => controller.abort())
 </script>
 
 <template>
-  <article class="surface task-page">
+  <div class="task-page-shell" :class="{ 'archive-task-shell': task?.archivedAt }">
+  <a v-if="task?.archivedAt && origin" class="back-link archive-back" :href="'/projects/' + origin.projectId + '/archive'">‹ Архив задач</a>
+  <article class="surface task-page" :class="{ 'archive-task-page': task?.archivedAt }">
     <p v-if="loading" class="task-state" role="status">Загружаем задачу…</p>
     <template v-else-if="task">
       <header>
-        <p class="task-id">ID {{ task.id }}</p>
+        <p class="task-id">{{ task.archivedAt ? origin?.key ?? 'ID ' + task.id : 'ID ' + task.id }}
+          <span v-if="task.archivedAt" class="tag archive-tag">В архиве</span>
+        </p>
         <h2>{{ task.name }}</h2>
       </header>
-      <h3>Описание</h3>
+      <h3 v-if="!task.archivedAt">Описание</h3>
       <p v-if="task.description" class="task-description">{{ task.description }}</p>
       <p v-else class="task-description empty">Описание пока не добавлено.</p>
-      <TaskFieldValues :task-id="task.id" :initial="taskFields" :write="fieldWrites.states.get(task.id)"
+      <p v-if="restoreError" class="message" role="alert">{{ restoreError }}</p>
+      <TaskFieldValues :task-id="task.id" :initial="taskFields" :write="fieldWrites.states.get(task.id)" :read-only="!!task.archivedAt"
         @values="acceptFields" @save="fieldWrites.save" @unauthenticated="emit('unauthenticated')" />
-      <footer>
+      <section v-if="task.archivedAt" class="archive-placements" aria-labelledby="archive-placements-title">
+        <h3 id="archive-placements-title">Размещение при архивации</h3>
+        <ul>
+          <li v-for="placement in task.placements" :key="placement.projectId">
+            <strong>{{ placement.projectName }}</strong>
+            <span>{{ placement.sectionName }}</span>
+          </li>
+        </ul>
+      </section>
+      <footer v-else>
         <TaskCopyActions :task-id="task.id" />
       </footer>
-      <TaskDiscussionTabs class="page-discussion" :task-id="task.id" :account-id="accountId" :history-revision="historyRevision"
+      <TaskDiscussionTabs class="page-discussion" :task-id="task.id" :account-id="accountId" :history-revision="historyRevision" :read-only="!!task.archivedAt"
         @unauthenticated="emit('unauthenticated')" />
+      <div v-if="task.archivedAt" class="archive-restore">
+        <button class="button button-primary" type="button" :disabled="restoring" @click="restore">
+          {{ restoring ? 'Восстанавливаем…' : 'Восстановить' }}
+        </button>
+      </div>
     </template>
     <p v-else-if="missing" class="message task-state" role="alert">Задача недоступна.</p>
     <template v-else>
       <p class="message task-state" role="alert">Не удалось загрузить задачу.</p>
-      <button class="button" type="button" @click="loadTask">Повторить</button>
+      <button class="button" type="button" @click="loadTask()">Повторить</button>
     </template>
   </article>
+  </div>
 </template>
 
 <style scoped>
@@ -120,10 +171,33 @@ onBeforeUnmount(() => controller.abort())
   margin-top: 0;
 }
 
+.archive-task-shell { width: min(54rem, 100% - 2 * var(--page-gutter)); margin: clamp(1.25rem, 3vw, 2.5rem) auto; }
+.archive-task-page { position: relative; max-width: none; margin: .85rem 0 0; }
+.archive-task-page .task-description { margin-top: .75rem; color: var(--color-muted); }
+.archive-tag { display: inline-block; margin-inline-start: .6rem; }
+.archive-placements { margin-top: .8rem; border-top: 1px solid var(--color-border); }
+.archive-placements h3 { margin-top: .85rem; }
+.archive-placements ul { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(15rem, 100%), 1fr)); gap: .55rem;
+  margin: 0; padding: 0; list-style: none; }
+.archive-placements li { display: grid; gap: .2rem; padding: .65rem .75rem; border: 1px solid var(--color-border);
+  border-radius: .5rem; background: var(--color-column); font-size: .9rem; }
+.archive-placements li span { color: var(--color-muted); }
+.archive-restore .button { min-height: 2.75rem; }
+@media (min-width: 46.01rem) {
+  .archive-task-page header { padding-inline-end: 10rem; }
+  .archive-restore { position: absolute; inset: clamp(1.25rem, 3vw, 2rem) clamp(1.25rem, 3vw, 2rem) auto auto; }
+}
+@media (max-width: 46rem) {
+  .archive-restore { position: sticky; bottom: 0; margin-top: 1rem; padding-block: .7rem; background: var(--color-surface);
+    border-top: 1px solid var(--color-border); }
+  .archive-restore .button { width: 100%; }
+}
+
 @media (max-width: 50rem) {
   .task-page {
     margin: 1rem var(--page-gutter) 2rem;
   }
+  .archive-task-page { margin: .85rem 0 0; }
 
   .task-page h3 {
     margin-top: 1rem;

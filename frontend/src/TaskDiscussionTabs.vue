@@ -3,14 +3,14 @@ import { computed, nextTick, ref, useId } from 'vue'
 import TaskComments from './TaskComments.vue'
 import TaskHistory from './TaskHistory.vue'
 
-const props = defineProps<{ taskId: number; accountId: number; inPanel?: boolean; historyRevision?: number }>()
+const props = defineProps<{ taskId: number; accountId: number; inPanel?: boolean; historyRevision?: number; readOnly?: boolean }>()
 const emit = defineEmits<{ unauthenticated: [] }>()
 const id = useId()
 const labels = { description: 'Описание', comments: 'Комментарии', history: 'История' }
 type Tab = keyof typeof labels
 const tabs = computed<Tab[]>(() => props.inPanel ? ['description', 'comments', 'history'] : ['comments', 'history'])
-const activeTab = ref<Tab>(props.inPanel ? 'description' : 'comments')
-const mountedComments = ref(!props.inPanel)
+const activeTab = ref<Tab>(props.inPanel ? 'description' : props.readOnly ? 'history' : 'comments')
+const mountedComments = ref(activeTab.value === 'comments')
 const tabList = ref<HTMLElement>()
 
 function select(tab: Tab) {
@@ -51,7 +51,7 @@ async function onTabKey(event: KeyboardEvent) {
     </div>
     <div v-show="activeTab === 'comments'" :id="id + '-comments-panel'" class="task-comments-tab" role="tabpanel"
       :aria-labelledby="id + '-comments'">
-      <TaskComments v-if="mountedComments" :task-id="taskId" :account-id="accountId" :active="activeTab === 'comments'" :in-panel="inPanel"
+      <TaskComments v-if="mountedComments" :task-id="taskId" :account-id="accountId" :active="activeTab === 'comments'" :in-panel="inPanel" :read-only="readOnly"
         @unauthenticated="emit('unauthenticated')" />
     </div>
     <div v-show="activeTab === 'history'" :id="id + '-history-panel'" class="task-history-tab" role="tabpanel"

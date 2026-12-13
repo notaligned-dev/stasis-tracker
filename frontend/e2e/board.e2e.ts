@@ -2,7 +2,7 @@ import { spawnSync } from 'node:child_process'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { expect, test, type Locator, type Page } from '@playwright/test'
-import type { BoardSection, BoardTask, Project, ProjectBoard, ProjectMember, ProjectSection, TaskField, TaskFieldDefinition } from '../src/projectApi'
+import type { ArchivedTask, BoardSection, BoardTask, Project, ProjectBoard, ProjectMember, ProjectSection, TaskDetails, TaskField, TaskFieldDefinition } from '../src/projectApi'
 
 const stasis = fileURLToPath(new URL('../../cli/stasis', import.meta.url))
 const repository = fileURLToPath(new URL('../..', import.meta.url))
@@ -1707,8 +1707,8 @@ test('участник размещает одну задачу на двух д
 
   await page.goto(boardPath(target))
   await selectCardAction(card, 'Убрать с доски')
-  const remove = page.getByRole('form', { name: 'Удаление размещения задачи' })
-  await remove.getByRole('button', { name: 'Убрать размещение' }).click()
+  const remove = page.getByRole('dialog')
+  await remove.getByRole('button', { name: 'Убрать с доски', exact: true }).click()
   await expect(card).toHaveCount(0)
   expect(cli<ProjectBoard>('projects:board', target.id).sections.flatMap(({ tasks }) => tasks)).toEqual([])
   await page.goto(boardPath(source))
@@ -1731,13 +1731,152 @@ test('участник размещает одну задачу на двух д
   await expect(choose.getByRole('option', { name: hidden.name })).toHaveCount(0)
   await choose.getByRole('button', { name: 'Отмена' }).click()
   await selectCardAction(card, 'Убрать с доски')
-  await remove.getByRole('button', { name: 'Убрать размещение' }).click()
-  await expect(remove.getByRole('alert')).toContainText('У вас должна остаться другая доступная доска с этой задачей.')
+  await expect(remove.getByRole('alert')).toContainText('Не удалось выполнить действие.')
+  await expect(remove).not.toContainText(hidden.name)
+  await expect(remove.getByRole('button', { name: 'Архивировать', exact: true })).toHaveCount(0)
   await page.goto(boardPath(target))
   await expect(page.getByRole('alert')).toHaveText('Проект недоступен.')
 })
 
+test('SA-103 — архив общей задачи, актуальные права, восстановление на 390 px и активные выборки', async ({ page, browser }) => {
+  test.setTimeout(150_000)
+  const source = cli<Project>('projects:create', 'Сайт студии SA-103', '--code=ARC')
+  const target = cli<Project>('projects:create', 'Закрытая демоверсия SA-103', '--code=ARC2')
+  const sourceMembership = cli<ProjectMember>('projects:members:add', source.id, 'board-member')
+  const targetMembership = cli<ProjectMember>('projects:members:add', target.id, 'board-member')
+  cli('projects:members:add', source.id, 'board-outsider')
+  const memberCli = cliClient(process.env.STASIS_E2E_MEMBER_TOKEN)
+  const partialCli = cliClient(process.env.STASIS_E2E_OUTSIDER_TOKEN)
+  const sourceColumn = cli<ProjectBoard>('projects:board', source.id).sections[0]
+  const targetColumn = cli<ProjectBoard>('projects:board', target.id).sections[1]
+  const first = cli<BoardTask>('tasks:create', source.id, sourceColumn.id, 'Первый сценарий')
+  const shared = cli<BoardTask>('tasks:create', source.id, sourceColumn.id, 'Согласовать общий сценарий SA-103', '--description=Шаги прогона')
+  const after = cli<BoardTask>('tasks:create', source.id, sourceColumn.id, 'Последний сценарий')
+  cli('tasks:place', source.id, shared.id, target.id, targetColumn.id)
+  const customField = cli<TaskFieldDefinition>('projects:field-create', source.id, 'text', 'Проверяющий')
+  cli('tasks:field-set', shared.id, customField.key, 'Анна Волкова')
+  cli('tasks:field-set', shared.id, 'deadline', '2026-12-22')
+  cli('tasks:comment', shared.id, 'Комментарий к общему сценарию')
+  const before = cli<TaskDetails>('tasks:show', shared.id)
+  const boardPath = (project: Project) => '/projects/' + project.id + '/board'
+  const archivePath = (project: Project) => '/projects/' + project.id + '/archive'
+  const items = (project: Project) => cli<{ tasks: ArchivedTask[] }>('projects:archived-tasks', project.id).tasks
+  const card = page.getByRole('article').filter({ has: page.getByRole('heading', { name: shared.name }) })
+
+  for (const project of [source, target]) {
+    const saved = await page.request.post(apiUrl + '/projects/' + project.id + '/views', {
+      headers: { Authorization: 'Bearer ' + process.env.STASIS_E2E_TOKEN },
+      data: { name: 'Сценарии SA-103', shared: true,
+        config: { layout: 'list', query: String(shared.id), sort: 'id-asc', filters: [], fieldKeys: null } },
+    })
+    expect(saved.status()).toBe(201)
+  }
+
+  await signIn(page, 'board-member', boardPath(source))
+  await card.getByRole('heading', { name: shared.name }).getByRole('button').click()
+  await selectCardAction(page.getByRole('complementary', { name: shared.name }), 'Архивировать задачу')
+  const dialog = page.getByRole('dialog')
+  await expect(dialog.getByText(target.name, { exact: true })).toBeVisible()
+  cli('projects:members:remove', target.id, targetMembership.id)
+  await dialog.getByRole('button', { name: 'Архивировать', exact: true }).click()
+  await expect(dialog.getByRole('alert')).toContainText('Не удалось выполнить действие.')
+  await expect(dialog).not.toContainText(target.name)
+  await dialog.getByRole('button', { name: 'Закрыть', exact: true }).last().click()
+  expect(() => memberCli('tasks:archive', shared.id)).toThrow('Не удалось выполнить действие')
+  expect(items(source)).toEqual([])
+  cli('projects:members:add', target.id, 'board-member')
+
+  await selectCardAction(page.getByRole('complementary', { name: shared.name }), 'Архивировать задачу')
+  await dialog.getByRole('button', { name: 'Архивировать', exact: true }).click()
+  await expect(card).toHaveCount(0)
+  await expect(page.getByRole('link', { name: 'Открыть архив' })).toBeVisible()
+  for (const [project, section] of [[source, sourceColumn], [target, targetColumn]] as const) {
+    for (const options of [[], ['--layout=list'], ['--query=' + shared.id], ['--filter=section:is:' + section.id], ['--saved-view=Сценарии SA-103']]) {
+      expect(cli<ProjectBoard>('projects:board', project.id, ...options).sections.flatMap(column => column.tasks).map(task => task.id)).not.toContain(shared.id)
+    }
+    expect(items(project).map(task => [task.id, task.sectionName])).toEqual([[shared.id, section.name]])
+  }
+  for (const project of [source, target]) {
+    await page.goto(boardPath(project))
+    await expect(page.getByRole('heading', { name: project.name, exact: true })).toBeVisible()
+    await expect(card).toHaveCount(0)
+    await page.getByRole('button', { name: 'Список', exact: true }).click()
+    const search = page.getByRole('textbox', { name: 'Поиск по названию, описанию или ID' })
+    await search.fill(String(shared.id))
+    await expect(page.getByText('Задачи не найдены', { exact: true })).toBeVisible()
+    await page.getByRole('button', { name: 'Представления', exact: true }).click()
+    await page.getByRole('dialog', { name: 'Представления', exact: true }).getByRole('button', { name: /Сценарии SA-103/ }).click()
+    await expect(page.getByText('Задачи не найдены', { exact: true })).toBeVisible()
+    await expect(page.locator('#project-task-list')).not.toContainText(shared.name)
+  }
+  expect(partialCli<TaskDetails>('tasks:show', shared.id).placements.map(placement => placement.projectId)).toEqual([source.id])
+  expect(() => partialCli('projects:archived-tasks', target.id)).toThrow('404')
+  expect(() => partialCli('tasks:restore', shared.id)).toThrow('Не удалось выполнить действие')
+  expect(() => cli('tasks:update', source.id, shared.id, '--name=Попытка правки')).toThrow('404')
+  expect(() => cli('tasks:comment', shared.id, 'Запись в архив')).toThrow('404')
+
+  const limited = await browser.newContext()
+  const mobile = await browser.newContext({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true })
+  try {
+    const limitedPage = await limited.newPage()
+    await signIn(limitedPage, 'board-outsider', '/tasks/' + shared.id)
+    await expect(limitedPage.getByText('В архиве', { exact: true })).toBeVisible()
+    await expect(limitedPage.getByText(target.name, { exact: true })).toHaveCount(0)
+    await limitedPage.getByRole('button', { name: 'Восстановить', exact: true }).click()
+    await expect(limitedPage.getByRole('alert')).toContainText('Не удалось выполнить действие.')
+    await expect(limitedPage.getByText(target.name, { exact: true })).toHaveCount(0)
+
+    // Reordering active cards leaves the archived position available for restoration.
+    cli('tasks:move', source.id, after.id, sourceColumn.id, '--before=' + first.id)
+    const mobilePage = await mobile.newPage()
+    await signIn(mobilePage, 'board-member', '/projects/' + target.id)
+    await mobilePage.getByRole('link', { name: 'Архив задач' }).click()
+    await expect(mobilePage).toHaveURL(archivePath(target))
+    await mobilePage.getByRole('link', { name: new RegExp(shared.name) }).click()
+    await expect(mobilePage.getByRole('region', { name: 'Поля задачи' }).getByText('Анна Волкова', { exact: true })).toBeVisible()
+    await expect(mobilePage.getByText('Задача архивирована', { exact: true })).toBeVisible()
+    await mobilePage.getByRole('tab', { name: 'Комментарии' }).click()
+    await expect(mobilePage.getByText('Комментарий к общему сценарию')).toBeVisible()
+    await expect(mobilePage.getByRole('form', { name: 'Новый комментарий' })).toHaveCount(0)
+    expect(await mobilePage.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(390)
+    cli('projects:members:remove', source.id, sourceMembership.id)
+    await mobilePage.getByRole('button', { name: 'Восстановить', exact: true }).click()
+    await expect(mobilePage.getByRole('alert')).toContainText('Не удалось выполнить действие.')
+    await expect(mobilePage.getByText(source.name, { exact: true })).toHaveCount(0)
+    await expect(mobilePage.getByRole('region', { name: 'Поля задачи' }).getByText('Анна Волкова', { exact: true })).toHaveCount(0)
+    cli('projects:members:add', source.id, 'board-member')
+    await mobilePage.reload()
+    await mobilePage.getByRole('button', { name: 'Восстановить', exact: true }).click()
+    await expect(mobilePage).toHaveURL(boardPath(target))
+    await expect(mobilePage.getByRole('status')).toContainText('Задача восстановлена.')
+    expect(cli<TaskDetails>('tasks:show', shared.id)).toEqual(before)
+    const restored = cli<ProjectBoard>('projects:board', source.id).sections[0].tasks
+    expect(restored.map(task => task.id)).toEqual([after.id, shared.id, first.id])
+    expect(items(source)).toEqual([])
+    expect(items(target)).toEqual([])
+  } finally {
+    await Promise.all([limited.close(), mobile.close()])
+  }
+
+  expect(cli('tasks:archive', shared.id)).toEqual({ id: shared.id })
+  expect(memberCli('tasks:restore', shared.id)).toEqual({ id: shared.id })
+  const solo = cli<BoardTask>('tasks:create', source.id, sourceColumn.id, 'Единственное размещение SA-103')
+  expect(() => memberCli('tasks:unplace', source.id, solo.id)).toThrow('tasks:archive')
+  await page.goto(boardPath(source))
+  const soloCard = page.getByRole('article').filter({ has: page.getByRole('heading', { name: solo.name }) })
+  await selectCardAction(soloCard, 'Убрать с доски')
+  await expect(dialog.getByText(/Это единственная доска/)).toBeVisible()
+  await dialog.getByRole('button', { name: 'Отмена' }).click()
+  await expect(soloCard).toBeVisible()
+  expect(cli<TaskDetails>('tasks:show', solo.id).archivedAt).toBeUndefined()
+  await selectCardAction(soloCard, 'Убрать с доски')
+  await dialog.getByRole('button', { name: 'Архивировать', exact: true }).click()
+  await expect(soloCard).toHaveCount(0)
+  expect(items(source).map(task => task.id)).toEqual([solo.id])
+})
+
 test('участник меняет порядок мышью и клавиатурой, CLI видит результат, другая доска сохраняет порядок', async ({ page }) => {
+  test.setTimeout(60_000)
   const project = cli<Project>('projects:create', 'Порядок карточек')
   const shared = cli<Project>('projects:create', 'Вторая доска для порядка')
   cli<ProjectMember>('projects:members:add', project.id, 'board-member')

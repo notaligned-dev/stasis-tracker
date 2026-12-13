@@ -21,11 +21,14 @@ onMounted(() => {
         <h3 :id="titleId" ref="heading" tabindex="-1" :title="title">{{ title }}</h3>
         <p v-if="title !== taskName" class="panel-task">{{ taskName }}</p>
       </div>
+      <div class="panel-actions">
+      <slot name="actions" />
       <button class="icon-button" type="button" aria-label="Закрыть" :disabled="pending" @click="emit('dismiss')">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true">
           <path d="m6 6 12 12M18 6 6 18" />
         </svg>
       </button>
+      </div>
     </header>
     <div class="panel-content" :class="{ 'flush-content': editing || tabbed }">
       <slot />
@@ -62,6 +65,7 @@ onMounted(() => {
 .panel-header > div {
   min-width: 0;
 }
+.panel-actions { display: flex; flex: none; align-items: flex-start; gap: .35rem; }
 
 .panel-header h3 {
   display: -webkit-box;

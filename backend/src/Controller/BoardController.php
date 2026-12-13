@@ -321,11 +321,11 @@ final class BoardController
             return $project;
         }
         $taskId = $this->positiveId($taskId);
-        $result = null === $taskId ? 'task_not_found' : $this->boards->removePlacement($project->getId(), $taskId, $this->projects->visibleIds($user), $user->getId());
+        $result = null === $taskId ? 'task_not_found' : $this->boards->removePlacement($project->getId(), $taskId, $user->getId());
 
         return match ($result) {
             'task_not_found' => $this->error($result, Response::HTTP_NOT_FOUND),
-            'last_accessible_placement' => $this->error($result, Response::HTTP_CONFLICT),
+            'archive_required', 'task_action_unavailable' => $this->error($result, Response::HTTP_CONFLICT),
             default => $this->respond($result),
         };
     }

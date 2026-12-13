@@ -4,11 +4,10 @@ namespace App\Board;
 
 use App\Entity\Project;
 use App\Entity\User;
-use App\Project\Projects;
 
 final class TaskLookup
 {
-    public function __construct(private Projects $projects, private Boards $boards)
+    public function __construct(private Boards $boards)
     {
     }
 
@@ -23,11 +22,7 @@ final class TaskLookup
             return null;
         }
 
-        $projects = [];
-        foreach ($this->projects->listFor($user) as $project) {
-            $projects[$project->getId()] = $project;
-        }
-        $rows = [] === $projects ? [] : $this->boards->findTaskPlacements($taskId, array_keys($projects));
+        $rows = $this->boards->findTaskPlacements($taskId, $user->getId());
         if ([] === $rows) {
             return null;
         }
@@ -36,17 +31,16 @@ final class TaskLookup
         $requestedCode = strtoupper($parts[1]);
         $matches = '' === $requestedCode;
         foreach ($rows as $row) {
-            $project = $projects[(int) $row['project_id']];
             $placement = [
-                'projectId' => $project->getId(),
-                'projectName' => $project->getName(),
+                'projectId' => (int) $row['project_id'],
+                'projectName' => $row['project_name'],
                 'sectionId' => (int) $row['section_id'],
                 'sectionName' => $row['section_name'],
                 'position' => (int) $row['position'],
             ];
-            if (null !== $key = $project->taskKey($taskId)) {
-                $placement['key'] = $key;
-                $matches = $matches || $requestedCode === $project->getCode();
+            if (null !== $row['code']) {
+                $placement['key'] = $row['code'].'-'.$taskId;
+                $matches = $matches || $requestedCode === $row['code'];
             }
             $placements[] = $placement;
         }
@@ -56,6 +50,6 @@ final class TaskLookup
             'name' => $rows[0]['name'],
             'description' => $rows[0]['description'],
             'placements' => $placements,
-        ] : null;
+        ] + (null === $rows[0]['archived_at'] ? [] : ['archivedAt' => TaskArchiveStore::archiveDate($rows[0]['archived_at'])]) : null;
     }
 }

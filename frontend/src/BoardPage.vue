@@ -4,8 +4,9 @@ import BoardEditor from './BoardEditor.vue'
 import ProjectSidebar from './ProjectSidebar.vue'
 import TaskCard from './TaskCard.vue'
 import TaskList from './TaskList.vue'
-import type { TaskMenuAction } from './TaskActionMenu.vue'
+import TaskActionMenu, { type TaskMenuAction } from './TaskActionMenu.vue'
 import TaskPanel from './TaskPanel.vue'
+import TaskArchiveDialog from './TaskArchiveDialog.vue'
 import TaskDiscussionTabs from './TaskDiscussionTabs.vue'
 import TaskCopyActions from './TaskCopyActions.vue'
 import TaskFieldValues from './TaskFieldValues.vue'
@@ -17,14 +18,14 @@ import TaskMoveForm from './TaskMoveForm.vue'
 import TaskPlacementForm from './TaskPlacementForm.vue'
 import { TaskDrafts } from './TaskDrafts'
 import {
-  createTask, getProject, getProjectBoard, getTask, moveTask, placeTask, ProjectRequestError, removePlacement, saveSection, updateTask,
-  type BoardSection, type BoardTask, type Project, type ProjectBoard, type ProjectFields, type ProjectView, type TaskField,
+  createTask, getProject, getProjectBoard, getTask, moveTask, placeTask, ProjectRequestError, saveSection, updateTask,
+  type BoardSection, type BoardTask, type Project, type ProjectBoard, type ProjectFields, type ProjectView, type TaskField, type TaskPlacement,
 } from './projectApi'
 import { getSession } from './sessionApi'
 
 type InlineEditing = { kind: 'new-section' }
   | { kind: 'rename-section' | 'new-task'; sectionId: number }
-type TaskAction = { kind: 'view-task' | TaskMenuAction; taskId: number }
+type TaskAction = { kind: 'view-task' | 'move-task' | 'place-task'; taskId: number }
 
 const props = defineProps<{ projectId: string; userId: number }>()
 const emit = defineEmits<{ unauthenticated: []; 'session-changed': [] }>()
@@ -77,7 +78,8 @@ const taskFieldWrites = useTaskFieldWrites(props.userId, acceptFieldWrite, failu
 const pending = ref(false)
 const inlineError = ref('')
 const taskError = ref('')
-const notice = ref<{ text: string; role: 'status' | 'alert' } | null>(null)
+const notice = ref<{ text: string; role: 'status' | 'alert'; archiveLink?: boolean; detail?: string; toast?: boolean } | null>(null)
+const archiveDialog = ref<{ task: BoardTask; unplace: boolean; origin: string } | null>(null)
 const noticeElement = ref<HTMLElement | null>(null)
 const viewEditButton = ref<HTMLButtonElement | null>(null)
 const draggedTaskId = ref<number | null>(null)
@@ -103,7 +105,6 @@ const fieldSaveErrors = computed(() => {
 const taskActionTitles = {
   'move-task': 'Перемещение задачи',
   'place-task': 'Добавление задачи в другой проект',
-  'remove-placement': 'Убрать задачу с доски',
 }
 const panelTitle = computed(() => {
   const action = taskAction.value
@@ -185,19 +186,24 @@ function resetTaskEditor() {
   taskError.value = ''
 }
 
-function openTask(action: TaskAction, origin: string) {
+function openTask(action: { kind: 'view-task' | TaskMenuAction; taskId: number }, origin: string) {
   if (pending.value) return
+  if (action.kind === 'remove-placement' || action.kind === 'archive-task') {
+    const task = boardTask(action.taskId)
+    if (task) archiveDialog.value = { task, unplace: action.kind === 'remove-placement', origin }
+    return
+  }
   if (taskAction.value?.kind === action.kind && taskAction.value.taskId === action.taskId) return
   resetTaskEditor()
   taskOrigin.value = origin
-  taskAction.value = action
+  taskAction.value = { kind: action.kind, taskId: action.taskId }
 }
 
 async function restoreFocus(id: string, options?: FocusOptions) {
   await nextTick()
   let activeId = id
   let fallbackId = 'board-title'
-  if (view.value === 'list') {
+  if (view.value === 'list' && !id.startsWith('panel-task-')) {
     fallbackId = 'show-task-list'
     activeId = id.startsWith('task-') ? 'list-' + id : fallbackId
   }
@@ -323,8 +329,6 @@ async function save(write: () => Promise<string | void>, confirmation: string, s
       focus = taskOrigin.value
     } else if (failure?.code === 'placement_exists') {
       errorMessage.value = 'Задача уже есть на выбранной доске.'
-    } else if (failure?.code === 'last_accessible_placement') {
-      errorMessage.value = 'У вас должна остаться другая доступная доска с этой задачей.'
     } else if (failure?.status === 400) {
       errorMessage.value = 'Проверьте заполненные поля.'
     } else {
@@ -393,12 +397,26 @@ function addPlacement(taskId: number, targetProjectId: number, sectionId: number
   }, 'Задача добавлена в другой проект.', 'task')
 }
 
-function unplaceTask(section: BoardSection, taskId: number) {
-  void save(async () => {
-    await removePlacement(props.projectId, taskId)
-    section.tasks = section.tasks.filter(({ id }) => id !== taskId)
-    return 'add-task-' + section.id
-  }, 'Размещение убрано с доски.', 'task')
+function cancelArchive() {
+  const action = archiveDialog.value
+  archiveDialog.value = null
+  if (action) void restoreFocus(action.origin, { preventScroll: true })
+}
+
+async function completeArchive(archived: boolean, remaining: TaskPlacement[]) {
+  const action = archiveDialog.value
+  if (!action) return
+  archiveDialog.value = null
+  if (taskAction.value?.taskId === action.task.id) closeTask()
+  for (const section of board.value?.sections ?? []) section.tasks = section.tasks.filter(task => task.id !== action.task.id)
+  selection.refresh()
+  notice.value = archived
+    ? { text: 'Задача архивирована.', detail: 'Восстановление доступно из архива.', role: 'status', archiveLink: true, toast: true }
+    : { text: 'Задача снята с этой доски.', role: 'status', toast: true,
+        detail: remaining.length === 1 ? 'Она остаётся на доске «' + remaining[0]?.projectName + '».' : undefined }
+  await load({ keepBoard: true })
+  await nextTick()
+  noticeElement.value?.focus({ preventScroll: true })
 }
 
 async function moveCard(taskId: number, sectionId: number, beforeTaskId: number | null, fromForm = false) {
@@ -489,7 +507,15 @@ function dropCard(event: DragEvent, sectionId: number, beforeTaskId: number | nu
   void moveCard(taskId, sectionId, beforeTaskId)
 }
 
-onMounted(load)
+onMounted(() => {
+  const url = new URL(window.location.href)
+  if (url.searchParams.get('restored') === '1') {
+    notice.value = { text: 'Задача восстановлена.', detail: 'Задача вернулась в исходные колонки.', role: 'status', toast: true }
+    url.searchParams.delete('restored')
+    window.history.replaceState(window.history.state, '', url)
+  }
+  void load()
+})
 </script>
 
 <template>
@@ -505,8 +531,15 @@ onMounted(load)
           </svg>
           К проекту
         </a>
-        <p v-if="notice && !loading && !unavailable && !loadError" ref="noticeElement"
-          class="message board-notice" :role="notice.role" tabindex="-1">{{ notice.text }}</p>
+        <div v-if="notice && !loading && !unavailable && !loadError" ref="noticeElement" tabindex="-1"
+          class="message board-notice" :class="{ 'board-notice-toast': notice.toast }">
+          <div :role="notice.role">
+            <strong v-if="notice.toast">{{ notice.text }}</strong><template v-else>{{ notice.text }}</template>
+            <span v-if="notice.detail">{{ notice.detail }}</span>
+          </div>
+          <a v-if="notice.archiveLink" :href="'/projects/' + projectId + '/archive'">Открыть архив</a>
+          <button v-if="notice.toast" class="icon-button" type="button" aria-label="Закрыть уведомление" @click="notice = null">×</button>
+        </div>
       </div>
       <p v-if="loading" role="status">Загрузка доски…</p>
       <p v-else-if="unavailable" class="message" role="alert">Проект недоступен.</p>
@@ -653,6 +686,10 @@ onMounted(load)
       :task-reference="activeTask.task.key ?? 'ID ' + activeTask.task.id" :section="activeTask.section.name" :pending="pending"
       :editing="taskAction.kind === 'view-task' && !!editorInitial" :tabbed="taskAction.kind === 'view-task' && !editorInitial"
       @dismiss="closeTask">
+      <template v-if="taskAction.kind === 'view-task' && !editorInitial" #actions>
+        <TaskActionMenu id-prefix="panel-task" :task-id="activeTask.task.id" :task-name="activeTask.task.name" :disabled="pending"
+          @select="kind => openTask({ kind, taskId: activeTask!.task.id }, 'panel-task-actions-' + activeTask!.task.id)" />
+      </template>
       <template v-if="taskAction.kind === 'view-task'">
         <BoardEditor v-if="editorInitial"
           title="Редактирование задачи" submit-label="Сохранить задачу" :initial="editorInitial" :draft="editorDraft" task pane
@@ -674,23 +711,15 @@ onMounted(load)
         :source-id="projectId" :pending="pending" :error="taskError"
         @submit="(targetId, sectionId) => activeTask && addPlacement(activeTask.task.id, targetId, sectionId)"
         @change="taskError = ''" @cancel="closeTask" @unauthenticated="emit('unauthenticated')" />
-      <form v-else-if="taskAction.kind === 'remove-placement'" class="form-stack"
-        aria-label="Удаление размещения задачи" @submit.prevent="unplaceTask(activeTask.section, activeTask.task.id)">
-        <p>Убрать задачу с этой доски?</p>
-        <div class="form-actions">
-          <button class="button button-primary" type="submit" :disabled="pending">
-            {{ pending ? 'Сохранение…' : 'Убрать размещение' }}
-          </button>
-          <button class="button" type="button" :disabled="pending" @click="closeTask">Отмена</button>
-        </div>
-        <p v-if="taskError" class="message" role="alert">{{ taskError }}</p>
-      </form>
       <template v-if="taskAction.kind === 'view-task' && !editorInitial" #footer>
         <button ref="viewEditButton" class="button button-primary task-edit-button" type="button" :disabled="checkingEditor || pending"
           @click="beginTaskEdit">{{ checkingEditor ? 'Открываем редактор…' : 'Редактировать' }}</button>
         <TaskCopyActions class="board-task-copy" :task-id="activeTask.task.id" compact />
       </template>
     </TaskPanel>
+    <TaskArchiveDialog v-if="archiveDialog" :project-id="projectId" :account-id="userId" :task="archiveDialog.task"
+      :unplace="archiveDialog.unplace" @cancel="cancelArchive" @complete="completeArchive"
+      @unauthenticated="emit('unauthenticated')" @session-changed="emit('session-changed')" />
   </div>
 </template>
 
@@ -832,6 +861,15 @@ onMounted(load)
   padding: 0.3rem 0.6rem;
   font-size: 0.875rem;
   line-height: 1.35;
+}
+.board-notice span { display: block; color: var(--color-muted); }
+.board-notice a { display: inline-block; margin-top: .3rem; color: var(--color-accent); }
+.board-notice-toast { position: fixed; inset: 4.65rem var(--page-gutter) auto auto; z-index: 4;
+  width: min(24rem, 100% - 2 * var(--page-gutter)); padding: .8rem 3rem .8rem 1rem; box-shadow: var(--shadow-menu); }
+.board-notice-toast span { margin-top: .35rem; }
+.board-notice-toast .icon-button { position: absolute; inset: .35rem .35rem auto auto; }
+@media (max-width: 46rem) {
+  .board-notice-toast { inset: auto var(--page-gutter) 1rem; }
 }
 
 .columns {

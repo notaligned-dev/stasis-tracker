@@ -74,6 +74,8 @@ function title(event: TaskHistoryEvent): string {
     case 'moved': return sameColumn(event) ? 'Изменение порядка в колонке' : 'Перемещение задачи'
     case 'placement_added': return 'Добавление размещения'
     case 'placement_removed': return 'Удаление размещения'
+    case 'archived': return 'Задача архивирована'
+    case 'restored': return 'Задача восстановлена'
     case 'updated': {
       const fields = event.newValues
       if (fields?.field) return 'Изменение поля «' + fields.field.name + '»'

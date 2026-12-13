@@ -33,6 +33,7 @@ $variables = @{
     STASIS_E2E_URL = $null
     STASIS_E2E_TOKEN = $null
     STASIS_E2E_MEMBER_TOKEN = $null
+    STASIS_E2E_OUTSIDER_TOKEN = $null
     STASIS_E2E_COMPOSE_ARGS = $null
     STASIS_E2E_PASSWORD = $password
     STASIS_BROWSER_CHANNEL = $BrowserChannel
@@ -127,7 +128,8 @@ try {
         $env:STASIS_E2E_URL = "http://$address/"
         $env:STASIS_E2E_TOKEN = (Invoke-StandCompose exec -T backend php bin/console stasis:token:issue board-owner --no-interaction).Trim()
         $env:STASIS_E2E_MEMBER_TOKEN = (Invoke-StandCompose exec -T backend php bin/console stasis:token:issue board-member --no-interaction).Trim()
-        if ($env:STASIS_E2E_TOKEN -notmatch '^[0-9a-f]{64}$' -or $env:STASIS_E2E_MEMBER_TOKEN -notmatch '^[0-9a-f]{64}$') {
+        $env:STASIS_E2E_OUTSIDER_TOKEN = (Invoke-StandCompose exec -T backend php bin/console stasis:token:issue board-outsider --no-interaction).Trim()
+        if (@($env:STASIS_E2E_TOKEN, $env:STASIS_E2E_MEMBER_TOKEN, $env:STASIS_E2E_OUTSIDER_TOKEN) -notmatch '^[0-9a-f]{64}$') {
             throw 'The test account token could not be issued.'
         }
         $env:STASIS_E2E_COMPOSE_ARGS = ConvertTo-Json -InputObject $composeArgs -Compress
@@ -137,7 +139,7 @@ try {
         }
     } finally {
         if ($isTest) {
-            Invoke-StandCompose down --volumes
+            Invoke-StandCompose down --volumes --rmi local
         }
     }
 } finally {

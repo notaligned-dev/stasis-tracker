@@ -27,7 +27,7 @@ final class Boards
             'SELECT section.id AS section_id, section.name AS section_name, task.id, task.name, task.description, placement.position
              FROM board_section AS section
              LEFT JOIN task_placement AS placement ON placement.project_id = section.project_id AND placement.section_id = section.id
-             LEFT JOIN task ON task.id = placement.task_id
+             LEFT JOIN task ON task.id = placement.task_id AND task.archived_at IS NULL
              WHERE section.project_id = ?
              ORDER BY section.position, placement.position',
             [$projectId],
@@ -44,18 +44,19 @@ final class Boards
         return ['projectId' => $projectId, 'sections' => array_values($sections)];
     }
 
-    public function findTaskPlacements(int $taskId, array $projectIds): array
+    public function findTaskPlacements(int $taskId, int $accountId): array
     {
         return $this->connection->fetchAllAssociative(
-            'SELECT task.name, task.description, placement.project_id, section.id AS section_id,
-                    section.name AS section_name, placement.position
+            TaskVisibility::PROJECTS.<<<'SQL'
+             SELECT task.name, task.description, task.archived_at, placement.project_id, visible_projects.name AS project_name,
+                    visible_projects.code, section.id AS section_id, section.name AS section_name, placement.position
              FROM task_placement AS placement
              JOIN task ON task.id = placement.task_id
+             JOIN visible_projects ON visible_projects.id = placement.project_id
              JOIN board_section AS section ON section.project_id = placement.project_id AND section.id = placement.section_id
-             WHERE placement.task_id = ? AND placement.project_id IN (?)
-             ORDER BY placement.project_id',
-            [$taskId, $projectIds],
-            [ParameterType::INTEGER, ArrayParameterType::INTEGER],
+             WHERE placement.task_id = :task_id
+             ORDER BY placement.project_id
+             SQL, TaskVisibility::parameters($taskId, $accountId),
         );
     }
 
@@ -155,9 +156,9 @@ final class Boards
                 $previousSource = $this->orderedTaskIds($projectId, $sourceId);
                 $order[$sourceId] = array_values(array_diff($previousSource, [$taskId]));
             }
-            $this->writeOrder($projectId, $order);
+            $positions = $this->writeOrder($projectId, $order);
 
-            $updated = array_replace($task, ['sectionId' => $sectionId, 'position' => $position]);
+            $updated = array_replace($task, ['sectionId' => $sectionId, 'position' => $positions[$taskId]]);
             // Rewriting a gapped column can change positions without changing the order.
             if ($destination !== $previousDestination) {
                 $this->history->record(
@@ -172,25 +173,21 @@ final class Boards
     }
 
     /**
-     * @param list<int> $visibleProjectIds
-     * @return array{id: int}|'task_not_found'|'last_accessible_placement'
+     * @return array{id: int}|'task_not_found'|'archive_required'|'task_action_unavailable'
      */
-    public function removePlacement(int $projectId, int $taskId, array $visibleProjectIds, int $authorId): array|string
+    public function removePlacement(int $projectId, int $taskId, int $authorId): array|string
     {
-        return $this->connection->transactional(function () use ($projectId, $taskId, $visibleProjectIds, $authorId): array|string {
+        return $this->connection->transactional(function () use ($projectId, $taskId, $authorId): array|string {
             if (null === $this->lockTask($projectId, $taskId)) {
                 return 'task_not_found';
             }
             $this->lockBoard($projectId);
             // A concurrent move can change the placement while the board lock is pending.
             $task = $this->findTask($projectId, $taskId);
-            $remaining = $this->connection->fetchOne(
-                'SELECT 1 FROM task_placement WHERE task_id = ? AND project_id <> ? AND project_id IN (?) LIMIT 1',
-                [$taskId, $projectId, $visibleProjectIds],
-                [ParameterType::INTEGER, ParameterType::INTEGER, ArrayParameterType::INTEGER],
-            );
-            if (false === $remaining) {
-                return 'last_accessible_placement';
+            $access = TaskVisibility::placementAccess($this->connection, $taskId, $authorId);
+            $action = TaskVisibility::removalAction($projectId, $access);
+            if ('unplace' !== $action) {
+                return $action;
             }
             $this->connection->delete('task_placement', ['project_id' => $projectId, 'task_id' => $taskId]);
             $this->history->record($taskId, $authorId, TaskHistoryOperation::PlacementRemoved, $projectId, $this->placement($task), null);
@@ -204,7 +201,7 @@ final class Boards
         $row = $this->connection->fetchAssociative(
             'SELECT task.id, task.name, task.description, placement.section_id, placement.position
              FROM task_placement AS placement JOIN task ON task.id = placement.task_id
-             WHERE placement.project_id = ? AND placement.task_id = ?',
+             WHERE placement.project_id = ? AND placement.task_id = ? AND task.archived_at IS NULL',
             [$projectId, $taskId],
         );
 
@@ -235,7 +232,7 @@ final class Boards
     {
         if (false === $this->connection->fetchOne(
             'SELECT task.id FROM task JOIN task_placement AS placement ON placement.task_id = task.id
-             WHERE placement.project_id = ? AND task.id = ? FOR NO KEY UPDATE OF task',
+             WHERE placement.project_id = ? AND task.id = ? AND task.archived_at IS NULL FOR NO KEY UPDATE OF task',
             [$projectId, $taskId],
         )) {
             return null;
@@ -263,28 +260,48 @@ final class Boards
     private function orderedTaskIds(int $projectId, int $sectionId): array
     {
         return array_map(intval(...), $this->connection->fetchFirstColumn(
-            'SELECT task_id FROM task_placement WHERE project_id = ? AND section_id = ? ORDER BY position',
+            'SELECT placement.task_id FROM task_placement placement JOIN task ON task.id = placement.task_id
+             WHERE placement.project_id = ? AND placement.section_id = ? AND task.archived_at IS NULL ORDER BY placement.position',
             [$projectId, $sectionId],
         ));
     }
 
-    /** @param array<int, list<int>> $order */
-    private function writeOrder(int $projectId, array $order): void
+    /** @param array<int, list<int>> $order
+     * @return array<int, int> Positions of the reordered active tasks
+     */
+    private function writeOrder(int $projectId, array $order): array
     {
+        $reserved = [];
+        foreach ($this->connection->fetchAllAssociative(
+            'SELECT placement.section_id, placement.position FROM task_placement placement JOIN task ON task.id = placement.task_id
+             WHERE placement.project_id = ? AND placement.section_id IN (?) AND task.archived_at IS NOT NULL',
+            [$projectId, array_keys($order)], [ParameterType::INTEGER, ArrayParameterType::INTEGER],
+        ) as $slot) {
+            $reserved[$slot['section_id']][$slot['position']] = true;
+        }
+        $changes = [];
+        $positions = [];
+        foreach ($order as $sectionId => $taskIds) {
+            $position = 0;
+            foreach ($taskIds as $taskId) {
+                while (isset($reserved[$sectionId][$position])) {
+                    ++$position;
+                }
+                $changes[] = ['task_id' => $taskId, 'section_id' => $sectionId, 'position' => $position];
+                $positions[$taskId] = $position++;
+            }
+        }
         // The deferrable unique constraint checks the final positions after this single statement.
         $this->connection->executeStatement(
-            'WITH new_order AS (
-                SELECT CAST(section.id AS int) AS section_id, CAST(card.id AS int) AS task_id, card.ordinality - 1 AS position
-                FROM json_each(CAST(? AS json)) AS section(id, tasks)
-                CROSS JOIN LATERAL json_array_elements_text(section.tasks) WITH ORDINALITY AS card(id, ordinality)
-             )
-             UPDATE task_placement AS placement
+            'UPDATE task_placement AS placement
              SET section_id = new_order.section_id, position = new_order.position
-             FROM new_order
+             FROM json_to_recordset(CAST(? AS json)) AS new_order(task_id int, section_id int, position int)
              WHERE placement.project_id = ? AND placement.task_id = new_order.task_id
                AND (placement.section_id, placement.position) IS DISTINCT FROM (new_order.section_id, new_order.position)',
-            [json_encode($order, JSON_THROW_ON_ERROR), $projectId],
+            [json_encode($changes, JSON_THROW_ON_ERROR), $projectId],
         );
+
+        return $positions;
     }
 
     private function appendTask(int $projectId, int $sectionId, int $taskId): int

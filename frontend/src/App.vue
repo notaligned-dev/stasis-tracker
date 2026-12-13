@@ -3,6 +3,7 @@ import { computed, onMounted, onUnmounted, ref } from 'vue'
 import BoardPage from './BoardPage.vue'
 import ProjectsPage from './ProjectsPage.vue'
 import TaskPage from './TaskPage.vue'
+import TaskArchivePage from './TaskArchivePage.vue'
 import { getSession, type User } from './sessionApi'
 import './app-theme.css'
 
@@ -16,7 +17,9 @@ const login = ref('')
 const password = ref('')
 const error = ref('')
 const boardProjectId = window.location.pathname.match(/^\/projects\/([1-9]\d*)\/board\/?$/)?.[1]
-const taskId = window.location.pathname.match(/^\/tasks\/(\d+)\/?$/)?.[1]
+const archiveRoute = window.location.pathname.match(/^\/projects\/([1-9]\d*)\/archive(?:\/([1-9]\d*))?\/?$/)
+const archiveProjectId = archiveRoute?.[1]
+const taskId = archiveRoute?.[2] ?? window.location.pathname.match(/^\/tasks\/(\d+)\/?$/)?.[1]
 const sessionChangeKey = 'stasis.session-change'
 let sessionCheck = 0
 let refreshAfterAction = false
@@ -201,8 +204,9 @@ onUnmounted(() => {
           @unauthenticated="sessionExpired"
           @session-changed="sessionChanged"
         />
-        <TaskPage v-else-if="taskId" :key="user.id + ':' + taskId" :task-id="taskId" :account-id="user.id"
+        <TaskPage v-else-if="taskId" :key="user.id + ':' + taskId" :task-id="taskId" :account-id="user.id" :archive-project-id="archiveProjectId"
           @unauthenticated="sessionExpired" @session-changed="sessionChanged" />
+        <TaskArchivePage v-else-if="archiveProjectId" :key="user.id" :project-id="archiveProjectId" @unauthenticated="sessionExpired" />
         <ProjectsPage v-else :key="user.id" :user-id="user.id"
           @unauthenticated="sessionExpired" @session-changed="sessionChanged" />
       </div>
