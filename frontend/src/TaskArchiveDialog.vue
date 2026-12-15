@@ -85,6 +85,7 @@ onBeforeUnmount(() => controller.abort())
         <p v-if="isRemoval">Снимем размещение на доске «{{ source?.projectName }}». Задача останется активной на другой доске.</p>
         <p v-else-if="plan.action === 'archive-last'">Это единственная доска задачи. Задачу можно будет восстановить из архива в ту же колонку.</p>
         <p v-else>Задача исчезнет из активных видов. Поля, комментарии и история останутся в архиве.</p>
+        <p v-if="!isRemoval">Подзадачи без своего размещения уйдут в архив вместе с ней. Задачи на досках сохранят своё состояние и связь.</p>
         <ul class="archive-destinations">
           <li v-for="placement in destinations" :key="placement.projectId">
             <strong>{{ placement.projectName }}</strong><span>{{ placement.sectionName }}</span>

@@ -90,6 +90,14 @@ onBeforeUnmount(() => controller.abort())
             <strong>{{ placement.projectName }}</strong><span>{{ placement.sectionName }}</span>
           </li>
         </ul>
+        <template v-if="plan.task.deleteSubtasks?.length">
+          <p><strong>Внутренние подзадачи, которые будут удалены</strong></p>
+          <ul class="delete-placements">
+            <li v-for="child in plan.task.deleteSubtasks" :key="child.id">ID {{ child.id }} · {{ child.name }}</li>
+          </ul>
+          <p>Чтобы сохранить подзадачу, отмените удаление, восстановите родителя и добавьте её на доску.</p>
+        </template>
+        <p>Подзадачи со своим размещением останутся на досках. Связь с этой задачей будет удалена.</p>
       </template>
       <p v-else role="status">Проверяем доступность удаления…</p>
       <footer>

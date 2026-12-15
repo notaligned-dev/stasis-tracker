@@ -169,6 +169,16 @@ final class BoardCommand extends ApiCommand
             }
         }
 
+        if (isset($data['parent'])) {
+            $lines[] = 'Родитель: '.$title($data['parent']);
+        }
+        if (isset($data['subtasks'])) {
+            $lines[] = 'Подзадачи';
+            foreach ($data['subtasks'] as $child) {
+                $lines[] = '  '.$title($child);
+            }
+        }
+
         return implode(PHP_EOL, $lines);
     }
 
@@ -188,7 +198,7 @@ final class BoardCommand extends ApiCommand
         }
         $data = $this->api->request('GET', '/tasks/'.rawurlencode($reference));
         $identity = $this->section($data);
-        if (!is_string($data->description ?? null) || !is_array($data->placements ?? null) || [] === $data->placements) {
+        if (!is_string($data->description ?? null) || !is_array($data->placements ?? null)) {
             throw new RuntimeException('API вернул JSON в неожиданном формате.');
         }
         $placements = [];
@@ -202,7 +212,15 @@ final class BoardCommand extends ApiCommand
         }
 
         return $identity + ['description' => $data->description, 'placements' => $placements]
-            + (is_string($data->archivedAt ?? null) ? ['archivedAt' => $data->archivedAt] : []);
+            + (is_string($data->archivedAt ?? null) ? ['archivedAt' => $data->archivedAt] : [])
+            + (isset($data->parent) ? ['parent' => $this->relatedTask($data->parent)] : [])
+            + (isset($data->subtasks) ? ['subtasks' => array_map($this->relatedTask(...), $data->subtasks)] : []);
+    }
+
+    private function relatedTask(object $item): array
+    {
+        return $this->section($item) + ['placements' => array_map(static fn (object $p): array => (array) $p, $item->placements)]
+            + (isset($item->archivedAt) ? ['archivedAt' => $item->archivedAt] : []);
     }
 
     private function removePlacement(string $tasksPath, int $taskId): array

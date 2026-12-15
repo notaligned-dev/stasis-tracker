@@ -4,19 +4,22 @@ param(
     [ValidateSet('board-owner', 'board-member', 'board-outsider')]
     [string]$Login = 'board-owner',
     [string]$BrowserChannel,
-    [ValidateSet('Board', 'Placement', 'Order', 'Lookup')]
+    [string]$ArtifactPath,
+    [ValidateSet('Board', 'Placement', 'Order', 'Lookup', 'Subtasks')]
     [string]$Stand = 'Board'
 )
 
 $ErrorActionPreference = 'Stop'
 $isTest = $Action -eq 'Test'
 $standPrefix = switch ($Stand) {
+    'Subtasks' { 'stasis-subtasks' }
     'Lookup' { 'stasis-lookup' }
     'Order' { 'stasis-order' }
     'Placement' { 'stasis-placement' }
     'Board' { 'stasis-board' }
 }
 $reviewPort = switch ($Stand) {
+    'Subtasks' { '8096' }
     'Lookup' { '8091' }
     'Order' { '8090' }
     'Placement' { '8089' }
@@ -37,6 +40,10 @@ $variables = @{
     STASIS_E2E_COMPOSE_ARGS = $null
     STASIS_E2E_PASSWORD = $password
     STASIS_BROWSER_CHANNEL = $BrowserChannel
+    STASIS_ACCESS_ARTIFACTS = $(if ($ArtifactPath) { $ArtifactPath } else { $env:STASIS_ACCESS_ARTIFACTS })
+    STASIS_SMTP_DSN = ''
+    STASIS_MAIL_FROM = ''
+    STASIS_PUBLIC_URL = ''
 }
 $overlay = if ($isTest) { 'compose.mvp-stand.yaml' } else { 'compose.board-stand.yaml' }
 $composeArgs = @('-p', $project, '--env-file', '.env.example', '-f', 'compose.yaml', '-f', $overlay)
@@ -129,16 +136,22 @@ try {
         $env:STASIS_E2E_TOKEN = (Invoke-StandCompose exec -T backend php bin/console stasis:token:issue board-owner --no-interaction).Trim()
         $env:STASIS_E2E_MEMBER_TOKEN = (Invoke-StandCompose exec -T backend php bin/console stasis:token:issue board-member --no-interaction).Trim()
         $env:STASIS_E2E_OUTSIDER_TOKEN = (Invoke-StandCompose exec -T backend php bin/console stasis:token:issue board-outsider --no-interaction).Trim()
-        if (@($env:STASIS_E2E_TOKEN, $env:STASIS_E2E_MEMBER_TOKEN, $env:STASIS_E2E_OUTSIDER_TOKEN) -notmatch '^[0-9a-f]{64}$') {
+        if (@($env:STASIS_E2E_TOKEN, $env:STASIS_E2E_MEMBER_TOKEN, $env:STASIS_E2E_OUTSIDER_TOKEN).Where({ $_ -notmatch '^[0-9a-f]{64}$' }).Count -ne 0) {
             throw 'The test account token could not be issued.'
         }
         $env:STASIS_E2E_COMPOSE_ARGS = ConvertTo-Json -InputObject $composeArgs -Compress
-        & npm --prefix frontend run test:e2e
+        $playwright = @()
+        if ($Stand -eq 'Subtasks') { $playwright = @('--', 'subtasks.e2e.ts', '--workers=1') }
+        & npm --prefix frontend run test:e2e @playwright
         if ($LASTEXITCODE -ne 0) {
             throw 'The board end-to-end test failed.'
         }
     } finally {
         if ($isTest) {
+            $owned = docker network ls --filter "label=com.docker.compose.project=$project" --format '{{.Name}}'
+            if ($LASTEXITCODE -ne 0 -or @($owned | Where-Object { $_ -notlike ($project + '_*') }).Count -ne 0) {
+                throw 'Could not verify the temporary Compose project before cleanup.'
+            }
             Invoke-StandCompose down --volumes --rmi local
         }
     }

@@ -14,6 +14,7 @@ final class TaskArchive
         private TaskArchiveStore $store,
         private TaskLookup $lookup,
         private TaskHistory $history,
+        private TaskSubtaskStore $subtasks,
     ) {
     }
 
@@ -41,11 +42,15 @@ final class TaskArchive
     public function change(int $taskId, int $accountId, bool $archived, ?array $expectedProjectIds): array|string
     {
         return $this->connection->transactional(function () use ($taskId, $accountId, $archived, $expectedProjectIds): array|string {
+            $this->subtasks->lockStructure();
             $previous = $this->store->lockArchiveState($taskId, $accountId);
             if (false === $previous) {
                 return 'task_not_found';
             }
             $access = TaskVisibility::placementAccess($this->connection, $taskId, $accountId);
+            if ([] === $access) {
+                return 'task_action_unavailable';
+            }
             $visible = array_filter($access);
             if ([] === $visible) {
                 return 'task_not_found';
@@ -54,14 +59,18 @@ final class TaskArchive
                 return 'task_action_unavailable';
             }
             if ($archived !== (null !== $previous)) {
+                $children = array_map('intval', array_column($this->subtasks->internalChildren($taskId), 'id'));
+                $this->subtasks->lockTasks($children);
                 $this->store->lockPlacementBoards($taskId);
                 // Membership can change while a concurrent board operation holds a lock.
                 if ($access !== TaskVisibility::placementAccess($this->connection, $taskId, $accountId)) {
                     return 'task_action_unavailable';
                 }
-                $this->store->setArchived($taskId, $archived);
-                $this->history->record($taskId, $accountId, $archived ? TaskHistoryOperation::Archived : TaskHistoryOperation::Restored,
-                    null, null, null);
+                foreach ([$taskId, ...$children] as $id) {
+                    $this->store->setArchived($id, $archived);
+                    $this->history->record($id, $accountId, $archived ? TaskHistoryOperation::Archived : TaskHistoryOperation::Restored,
+                        null, null, null);
+                }
             }
 
             return ['id' => $taskId];

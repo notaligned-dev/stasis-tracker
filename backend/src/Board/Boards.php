@@ -9,6 +9,7 @@ use Doctrine\DBAL\ParameterType;
 final class Boards
 {
     private const DEFAULT_SECTIONS = ['К работе', 'В работе', 'Готово'];
+    private const NEXT_POSITION = 'SELECT COALESCE(MAX(position) + 1, 0) FROM task_placement WHERE section_id = :section_id';
 
     public function __construct(private Connection $connection, private TaskHistory $history)
     {
@@ -47,10 +48,10 @@ final class Boards
     public function findTaskPlacements(int $taskId, int $accountId): array
     {
         return $this->connection->fetchAllAssociative(
-            TaskVisibility::PROJECTS.<<<'SQL'
-             SELECT task.name, task.description, task.archived_at, placement.project_id, visible_projects.name AS project_name,
-                    visible_projects.code, section.id AS section_id, section.name AS section_name, placement.position,
-                    CASE WHEN task.archived_at IS NOT NULL AND NOT EXISTS (
+            TaskVisibility::CTE.<<<'SQL'
+             SELECT task.name, task.description, task.archived_at, placement.project_id, placement.project_name,
+                    placement.code, section.id AS section_id, section.name AS section_name, placement.position,
+                    CASE WHEN task.archived_at IS NOT NULL AND placement.project_id IS NOT NULL AND NOT EXISTS (
                         SELECT 1 FROM task_placement other
                         JOIN project board ON board.id = other.project_id
                         WHERE other.task_id = task.id AND board.owner_id <> :owner_id
@@ -58,11 +59,10 @@ final class Boards
                         SELECT MAX(event.id) FROM task_history event
                         WHERE event.task_id = task.id AND event.operation = 'archived'
                     ), 0) END AS deletion_archive_event
-             FROM task_placement AS placement
-             JOIN task ON task.id = placement.task_id
-             JOIN visible_projects ON visible_projects.id = placement.project_id
-             JOIN board_section AS section ON section.project_id = placement.project_id AND section.id = placement.section_id
-             WHERE placement.task_id = :task_id
+             FROM visible_task
+             JOIN task ON task.id = visible_task.task_id
+             LEFT JOIN visible_placements placement ON placement.task_id = task.id
+             LEFT JOIN board_section section ON section.project_id = placement.project_id AND section.id = placement.section_id
              ORDER BY placement.project_id
              SQL, TaskVisibility::parameters($taskId, $accountId),
         );
@@ -120,20 +120,53 @@ final class Boards
             if (null === $task) {
                 return 'task_not_found';
             }
-            $this->lockBoard($targetProjectId);
-            if (!$this->sectionExists($targetProjectId, $sectionId)) {
-                return 'section_not_found';
-            }
-            if (null !== $this->findTask($targetProjectId, $taskId)) {
-                return 'placement_exists';
-            }
-
-            $task['sectionId'] = $sectionId;
-            $task['position'] = $this->appendTask($targetProjectId, $sectionId, $taskId);
-            $this->history->record($taskId, $authorId, TaskHistoryOperation::PlacementAdded, $targetProjectId, null, $this->placement($task));
-
-            return $task;
+            return $this->addPlacement($task, $targetProjectId, $sectionId, $authorId, $projectId);
         });
+    }
+
+    /** The caller holds the task lock. Existing placements require access to the selected source board. */
+    public function addPlacement(array $task, int $projectId, int $sectionId, int $authorId, ?int $sourceProjectId = null): array|string
+    {
+        $taskId = (int) $task['id'];
+        $this->lockBoard($projectId);
+        $allowed = $this->connection->fetchOne(TaskVisibility::PROJECTS.<<<'SQL'
+            SELECT id FROM visible_projects WHERE id = :project_id
+            SQL, ['project_id' => $projectId, 'owner_id' => $authorId, 'member_id' => $authorId]);
+        if (false === $allowed || !$this->sectionExists($projectId, $sectionId)) {
+            return 'section_not_found';
+        }
+        if (null !== $this->findTask($projectId, $taskId)) {
+            return 'placement_exists';
+        }
+
+        // Access to the source can change while the target board is locked by another writer.
+        $position = $this->connection->fetchOne(TaskVisibility::EDITABLE.<<<'SQL'
+            INSERT INTO task_placement (project_id, task_id, section_id, position)
+            SELECT target.id, editable_task.id, :section_id, (
+            SQL."\n".self::NEXT_POSITION."\n".<<<'SQL'
+            )
+            FROM editable_task
+            JOIN visible_projects target ON target.id = :project_id
+            WHERE CAST(:source_project_id AS int) IS NULL OR EXISTS (
+                SELECT 1 FROM visible_placements source
+                WHERE source.task_id = editable_task.id AND source.project_id = :source_project_id
+            )
+            RETURNING position
+            SQL, TaskVisibility::parameters($taskId, $authorId) + [
+                'project_id' => $projectId,
+                'section_id' => $sectionId,
+                'source_project_id' => $sourceProjectId,
+            ]);
+        if (false === $position) {
+            return 'task_not_found';
+        }
+
+        $task['id'] = $taskId;
+        $task['sectionId'] = $sectionId;
+        $task['position'] = (int) $position;
+        $this->history->record($taskId, $authorId, TaskHistoryOperation::PlacementAdded, $projectId, null, $this->placement($task));
+
+        return $task;
     }
 
     /** @return array|'task_not_found'|'section_not_found'|'anchor_not_found' */
@@ -223,17 +256,24 @@ final class Boards
             if (null === $task) {
                 return null;
             }
-            $updated = ['name' => $name ?? $task['name'], 'description' => $description ?? $task['description']];
-            $changes = array_diff_assoc($updated, $task);
-            if ([] !== $changes) {
-                $this->connection->update('task', $changes, ['id' => $taskId]);
-                $this->history->record(
-                    $taskId, $authorId, TaskHistoryOperation::Updated, null, array_intersect_key($task, $changes), $changes,
-                );
-            }
-
-            return array_replace($task, $changes);
+            return $this->saveTask($task, $name, $description, $authorId);
         });
+    }
+
+    /** The caller holds the task lock. */
+    public function saveTask(array $task, ?string $name, ?string $description, int $authorId): array
+    {
+        $taskId = (int) $task['id'];
+        $updated = ['name' => $name ?? $task['name'], 'description' => $description ?? $task['description']];
+        $changes = array_diff_assoc($updated, $task);
+        if ([] !== $changes) {
+            $this->connection->update('task', $changes, ['id' => $taskId]);
+            $this->history->record(
+                $taskId, $authorId, TaskHistoryOperation::Updated, null, array_intersect_key($task, $changes), $changes,
+            );
+        }
+
+        return array_replace($task, $changes);
     }
 
     private function lockTask(int $projectId, int $taskId): ?array
@@ -316,9 +356,9 @@ final class Boards
     {
         return (int) $this->connection->fetchOne(
             'INSERT INTO task_placement (project_id, task_id, section_id, position)
-             SELECT ?, ?, ?, COALESCE(MAX(position) + 1, 0) FROM task_placement WHERE section_id = ?
+             SELECT :project_id, :task_id, :section_id, ('.self::NEXT_POSITION.')
              RETURNING position',
-            [$projectId, $taskId, $sectionId, $sectionId],
+            ['project_id' => $projectId, 'task_id' => $taskId, 'section_id' => $sectionId],
         );
     }
 

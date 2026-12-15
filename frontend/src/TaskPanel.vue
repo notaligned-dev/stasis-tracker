@@ -17,9 +17,10 @@ onMounted(() => {
   <aside ref="panel" class="task-panel" :class="{ 'with-tabs': tabbed }" :aria-labelledby="titleId" @keydown.esc.stop="emit('dismiss')">
     <header class="panel-header">
       <div>
-        <p class="panel-meta"><span>{{ taskReference }}</span><span class="tag">{{ section }}</span></p>
+        <p class="panel-meta"><span>{{ taskReference }}</span><span v-if="section" class="tag">{{ section }}</span></p>
         <h3 :id="titleId" ref="heading" tabindex="-1" :title="title">{{ title }}</h3>
         <p v-if="title !== taskName" class="panel-task">{{ taskName }}</p>
+        <slot name="relationship" />
       </div>
       <div class="panel-actions">
       <slot name="actions" />

@@ -32,10 +32,12 @@ final class TaskHistoryReader
                 SELECT event.id, event.created_at
                 FROM visible_task
                 JOIN task_history event ON event.task_id = visible_task.task_id
-                WHERE event.project_id IS NULL OR event.project_id IN (SELECT id FROM visible_projects)
+                WHERE (event.project_id IS NULL OR event.project_id IN (SELECT id FROM visible_projects))
+                  AND (event.related_task_id IS NULL OR event.related_task_id IN (SELECT task_id FROM visible_tasks))
             )
             SELECT event.id, event.operation, event.author_id, account.login, event.created_at,
                 project.id AS project_id, project.name AS project_name, event.old_values, event.new_values,
+                related.id AS related_task_id, related.name AS related_task_name,
                 old_section.name AS old_section_name, new_section.name AS new_section_name,
                 CASE WHEN page.ordinal = :cursor_ordinal THEN (
                     SELECT count(*) FROM visible_events tied
@@ -51,6 +53,7 @@ final class TaskHistoryReader
                 LIMIT :event_limit
             ) page ON TRUE
             LEFT JOIN task_history event ON event.id = page.id
+            LEFT JOIN task related ON related.id = event.related_task_id
             LEFT JOIN app_user account ON account.id = event.author_id
             LEFT JOIN visible_projects project ON project.id = event.project_id
             LEFT JOIN board_section old_section ON old_section.project_id = project.id

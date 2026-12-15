@@ -60,6 +60,8 @@ final class ApiClient
                 'saved_view_not_found' => 'Сохранённое представление недоступно.',
                 'ambiguous_saved_view' => 'Найдено несколько представлений с этим именем. Укажите --saved-view-id.',
                 'archive_required' => 'Это единственное размещение. Чтобы перенести задачу в архив, явно выполните tasks:archive <ID задачи>.',
+                'subtask_placement_required' => 'Перед отсоединением внутренней подзадачи укажите --project и --section.',
+                'subtask_unavailable' => 'Связь или действие недоступны. Проверьте текущее состояние задач.',
                 'task_action_unavailable' => 'Не удалось выполнить действие. Проверьте текущее состояние задачи и попробуйте ещё раз.',
                 default => sprintf('API вернул HTTP %d.', $status),
             };

@@ -1,11 +1,12 @@
 <script setup lang="ts">
 import { computed } from 'vue'
 import TaskActionMenu, { type TaskMenuAction } from './TaskActionMenu.vue'
+import TaskRelationshipBadge from './TaskRelationshipBadge.vue'
 import TaskFieldPreview from './TaskFieldPreview.vue'
 import type { BoardTask } from './projectApi'
 import { orderedFilledFields } from './taskFieldDisplay'
 
-const props = withDefaults(defineProps<{ task: BoardTask; disabled: boolean; selected: boolean; fieldKeys: readonly string[]; showGrip?: boolean }>(), { showGrip: true })
+const props = withDefaults(defineProps<{ task: BoardTask; projectId?: number; disabled: boolean; selected: boolean; fieldKeys: readonly string[]; showGrip?: boolean }>(), { showGrip: true })
 const emit = defineEmits<{
   open: []
   action: [action: TaskMenuAction]
@@ -50,12 +51,14 @@ const fields = computed(() => orderedFilledFields(props.task.fields, props.field
         @pointerdown.stop="pointerGesture = 'menu'" @click.stop @select="emit('action', $event)" />
     </div>
     <p v-if="preview" class="task-preview">{{ preview }}</p>
-    <small class="task-id">{{ task.key ?? 'ID ' + task.id }}</small>
+    <div class="task-meta"><small class="task-id">{{ task.key ?? 'ID ' + task.id }}</small>
+      <TaskRelationshipBadge :task="task" :project-id="projectId" /></div>
     <TaskFieldPreview :fields="fields" class="task-card-fields" />
   </article>
 </template>
 
 <style scoped>
+.task-meta { display: flex; justify-content: space-between; gap: .4rem; flex-wrap: wrap; }
 .task-card {
   display: grid;
   gap: 0.45rem;

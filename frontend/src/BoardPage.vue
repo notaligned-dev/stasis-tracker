@@ -1,10 +1,13 @@
 <script setup lang="ts">
-import { computed, nextTick, onMounted, ref, useTemplateRef } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, useTemplateRef, watch } from 'vue'
 import BoardEditor from './BoardEditor.vue'
 import ProjectSidebar from './ProjectSidebar.vue'
 import TaskCard from './TaskCard.vue'
 import TaskList from './TaskList.vue'
 import TaskActionMenu, { type TaskMenuAction } from './TaskActionMenu.vue'
+import TaskParentLink from './TaskParentLink.vue'
+import TaskRelatedPanel from './TaskRelatedPanel.vue'
+import TaskRelationships from './TaskRelationships.vue'
 import TaskPanel from './TaskPanel.vue'
 import TaskArchiveDialog from './TaskArchiveDialog.vue'
 import TaskDiscussionTabs from './TaskDiscussionTabs.vue'
@@ -19,7 +22,7 @@ import TaskPlacementForm from './TaskPlacementForm.vue'
 import { TaskDrafts } from './TaskDrafts'
 import {
   createTask, getProject, getProjectBoard, getTask, moveTask, placeTask, ProjectRequestError, saveSection, updateTask,
-  type BoardSection, type BoardTask, type Project, type ProjectBoard, type ProjectFields, type ProjectView, type TaskField, type TaskPlacement,
+  getTaskById, type TaskDetails, type BoardSection, type BoardTask, type Project, type ProjectBoard, type ProjectFields, type ProjectView, type TaskField, type TaskPlacement,
 } from './projectApi'
 import { getSession } from './sessionApi'
 
@@ -61,6 +64,10 @@ const loadError = ref('')
 const drafts = new TaskDrafts(props.userId)
 const inlineEditing = ref<InlineEditing | null>(null)
 const taskAction = ref<TaskAction | null>(null)
+const relatedId = ref<number>()
+const relationshipDetails = ref<TaskDetails>()
+const returnFocusId = ref<number>()
+let relationshipRequest: AbortController | undefined
 const editorInitial = ref<ProjectFields | null>(null)
 const editorDraft = ref<Partial<ProjectFields>>()
 const checkingEditor = ref(false)
@@ -170,6 +177,52 @@ async function load({ keepBoard = false, reportError = true } = {}) {
     loading.value = false
   }
 }
+
+
+async function refreshRelationships(taskId = taskAction.value?.taskId) {
+  relationshipRequest?.abort()
+  const request = new AbortController()
+  relationshipRequest = request
+  if (!taskId) return
+  try {
+    const task = await getTaskById(String(taskId), request.signal)
+    if (!request.signal.aborted && taskAction.value?.taskId === taskId) {
+      relationshipDetails.value = task.placements.some(p => String(p.projectId) === props.projectId) ? task : undefined
+      if (returnFocusId.value !== undefined) {
+        const id = returnFocusId.value
+        returnFocusId.value = undefined
+        await nextTick()
+        document.getElementById('subtask-' + id)?.focus()
+      }
+    }
+  } catch (failure) {
+    if (!request.signal.aborted) handleViewError(failure)
+  }
+}
+
+function navigateRelationship(id: number, focus?: number) {
+  if (id === taskAction.value?.taskId) {
+    relatedId.value = undefined
+    returnFocusId.value = focus
+    void refreshRelationships(id)
+  } else {
+    relatedId.value = id
+  }
+}
+
+async function relationshipsChanged() {
+  await Promise.all([load({ keepBoard: true }), refreshRelationships()])
+  historyRevision.value++
+}
+
+watch(() => taskAction.value, (action) => {
+  relationshipDetails.value = undefined
+  relatedId.value = undefined
+  if (action?.kind === 'view-task') void refreshRelationships(action.taskId)
+  else relationshipRequest?.abort()
+})
+
+onBeforeUnmount(() => relationshipRequest?.abort())
 
 function beginInline(action: InlineEditing, origin: string) {
   if (pending.value || inlineEditing.value) return
@@ -657,7 +710,7 @@ onMounted(() => {
               Добавить задачу
             </button>
 
-            <TaskCard v-for="task in section.tasks" :key="task.id" :task="task" :disabled="pending"
+            <TaskCard v-for="task in section.tasks" :key="task.id" :task="task" :project-id="board.projectId" :disabled="pending"
               :field-keys="boardFieldKeys"
               :selected="activeTask?.task.id === task.id"
               :class="{ 'drop-before': dropTarget?.beforeTaskId === task.id }"
@@ -673,19 +726,26 @@ onMounted(() => {
           </section>
         </div>
         <div id="project-task-list" v-show="showMatchingTasks && !showEmptySelection && view === 'list'">
-          <TaskList v-if="view === 'list'" :sections="visibleSections" :selected-id="activeTask?.task.id" :task-order="results?.taskOrder"
+          <TaskList v-if="view === 'list'" :sections="visibleSections" :project-id="board.projectId" :selected-id="activeTask?.task.id" :task-order="results?.taskOrder"
             :field-keys="listFieldKeys ?? undefined"
             :disabled="pending" @open="(taskId) => openTask({ kind: 'view-task', taskId }, 'task-title-' + taskId)"
             @action="(kind, taskId) => openTask({ kind, taskId }, 'task-actions-' + taskId)" />
         </div>
       </template>
     </section>
-    <TaskPanel v-if="activeTask && taskAction && board && !loadError" id="task-panel" class="board-task-panel"
+    <TaskRelatedPanel v-if="relatedId !== undefined && taskAction" id="task-panel" class="board-task-panel"
+      :key="relatedId" :task-id="relatedId" :project-id="projectId" :account-id="userId"
+      @navigate="navigateRelationship" @changed="relationshipsChanged" @dismiss="closeTask"
+      @unauthenticated="emit('unauthenticated')" @session-changed="emit('session-changed')" />
+    <TaskPanel v-else-if="activeTask && taskAction && board && !loadError" id="task-panel" class="board-task-panel"
       :class="{ 'has-custom-task-fields': activeTask.task.fields?.some(field => field.key !== 'deadline') }"
       :key="taskAction.kind + '-' + taskAction.taskId" :title="panelTitle" :task-name="activeTask.task.name"
       :task-reference="activeTask.task.key ?? 'ID ' + activeTask.task.id" :section="activeTask.section.name" :pending="pending"
       :editing="taskAction.kind === 'view-task' && !!editorInitial" :tabbed="taskAction.kind === 'view-task' && !editorInitial"
       @dismiss="closeTask">
+      <template v-if="relationshipDetails?.parent && taskAction.kind === 'view-task' && !editorInitial" #relationship>
+        <TaskParentLink :task="relationshipDetails" :project-id="projectId" in-panel @navigate="navigateRelationship" />
+      </template>
       <template v-if="taskAction.kind === 'view-task' && !editorInitial" #actions>
         <TaskActionMenu id-prefix="panel-task" :task-id="activeTask.task.id" :task-name="activeTask.task.name" :disabled="pending"
           @select="kind => openTask({ kind, taskId: activeTask!.task.id }, 'panel-task-actions-' + activeTask!.task.id)" />
@@ -702,6 +762,9 @@ onMounted(() => {
           <TaskFieldValues :task-id="activeTask.task.id" :initial="activeTask.task.fields"
             :write="taskFieldWrites.states.get(activeTask.task.id)"
             @values="updateFieldValues" @save="taskFieldWrites.save" @unauthenticated="emit('unauthenticated')" />
+          <TaskRelationships v-if="relationshipDetails" :task="relationshipDetails" :account-id="userId" :project-id="projectId" in-panel
+            @navigate="navigateRelationship" @changed="relationshipsChanged"
+            @unauthenticated="emit('unauthenticated')" @session-changed="emit('session-changed')" />
           <p v-if="taskError" class="message" role="alert">{{ taskError }}</p>
         </TaskDiscussionTabs>
       </template>

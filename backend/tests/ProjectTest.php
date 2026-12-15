@@ -55,6 +55,174 @@ final class ProjectTest extends WebTestCase
         parent::tearDown();
     }
 
+    public function testInternalSubtaskKeepsItsOwnIdentityThroughPlacementAndParentDeletion(): void
+    {
+        [, , $token] = $this->createAccount();
+        $headers = ['HTTP_AUTHORIZATION' => 'Bearer '.$token];
+        $project = $this->createProjectForBoard($headers);
+        $board = $this->request('GET', $project.'/board', 200, headers: $headers);
+        $section = $board['sections'][0]['id'];
+        $parent = $this->createBoardTask($project, $section, 'Подготовить форму', $headers);
+        $url = '/api/tasks/'.$parent;
+        $first = $this->request('POST', $url.'/subtasks', 201, ['name' => 'Сверстать поля'], $headers)['id'];
+        $second = $this->request('POST', $url.'/subtasks', 201, ['name' => 'Проверить отправку'], $headers)['id'];
+        array_push($this->taskIds, $first, $second);
+
+        $this->assertBoardOrder($project, $headers, [[$parent], [], []]);
+        $task = $this->request('GET', '/api/tasks/'.$first, 200, headers: $headers);
+        self::assertSame([], $task['placements']);
+        self::assertSame($parent, $task['parent']['id']);
+        self::assertSame([$first, $second], array_column($this->request('GET', $url, 200, headers: $headers)['subtasks'], 'id'));
+
+        $this->request('POST', '/api/tasks/'.$first.'/subtasks', 409, ['name' => 'Второй уровень'], $headers);
+        $this->request('DELETE', $url.'/subtasks/'.$second, 409, headers: $headers);
+        $projectId = (int) basename($project);
+        $this->request('POST', '/api/tasks/'.$first.'/placements', 200, ['projectId' => $projectId, 'sectionId' => $section], $headers);
+        $this->request('POST', $url.'/archive', 200, headers: $headers);
+        $archive = $this->request('GET', $url, 200, headers: $headers);
+        self::assertSame([$second], array_column($archive['deleteSubtasks'], 'id'));
+        self::assertArrayNotHasKey('archivedAt', $this->request('GET', '/api/tasks/'.$first, 200, headers: $headers));
+        self::assertArrayHasKey('archivedAt', $this->request('GET', '/api/tasks/'.$second, 200, headers: $headers));
+
+        $this->request('DELETE', $url, 200, ['confirmation' => $archive['deleteConfirmation']], $headers);
+        $this->request('GET', '/api/tasks/'.$second, 404, headers: $headers);
+        self::assertArrayNotHasKey('parent', $this->request('GET', '/api/tasks/'.$first, 200, headers: $headers));
+        $remaining = $this->request('GET', $project.'/board', 200, headers: $headers)['sections'][0]['tasks'];
+        self::assertSame([$first], array_column($remaining, 'id'));
+        self::assertSame([1], array_column($remaining, 'position'));
+    }
+
+    public function testSubtaskVisibilityChangesAfterPlacementAndHistoryAndSearchFollowIt(): void
+    {
+        $owner = ['HTTP_AUTHORIZATION' => 'Bearer '.$this->createAccount()[2]];
+        [, $login, $token] = $this->createAccount();
+        $member = ['HTTP_AUTHORIZATION' => 'Bearer '.$token];
+        $site = $this->createProjectForBoard($owner);
+        $demo = $this->createProjectForBoard($owner);
+        $siteId = (int) basename($site);
+        $demoId = (int) basename($demo);
+        $this->request('PATCH', $site, 200, ['code' => 'UX'], $owner);
+        $this->request('PATCH', $demo, 200, ['code' => 'DV'], $owner);
+        $this->request('POST', $demo.'/members', 200, ['login' => $login], $owner);
+        $siteSection = $this->request('GET', $site.'/board', 200, headers: $owner)['sections'][0]['id'];
+        $demoSection = $this->request('GET', $demo.'/board', 200, headers: $owner)['sections'][1]['id'];
+        $parent = $this->createBoardTask($site, $siteSection, 'Обратная связь', $owner);
+        $this->request('POST', $site.'/tasks/'.$parent.'/placements', 201,
+            ['targetProjectId' => $demoId, 'sectionId' => $demoSection], $owner);
+        $url = '/api/tasks/'.$parent;
+        $first = $this->request('POST', $url.'/subtasks', 201, ['name' => 'Сверстать поля'], $member)['id'];
+        $second = $this->request('POST', $url.'/subtasks', 201, ['name' => 'Проверить отправку'], $owner)['id'];
+        array_push($this->taskIds, $first, $second);
+        $placed = '/api/tasks/'.$first;
+        $internal = '/api/tasks/'.$second;
+
+        $this->request('PATCH', $placed, 200, ['description' => 'Сохранить текст'], $member);
+        $this->request('PATCH', $placed.'/fields/deadline', 200, ['value' => '2026-12-29'], $member);
+        $this->request('POST', $placed.'/comments', 201, ['text' => 'Сохранить комментарий'], $member);
+        $this->request('GET', '/api/tasks/UX-'.$first, 404, headers: $owner);
+        self::assertSame([$first, $second], array_column($this->request('GET', $url, 200, headers: $member)['subtasks'], 'id'));
+        $this->request('POST', $internal.'/archive', 409, headers: $owner);
+        $this->request('POST', $placed.'/placements', 404, ['projectId' => $siteId, 'sectionId' => $siteSection], $member);
+        $this->request('POST', $placed.'/placements', 200, ['projectId' => $siteId, 'sectionId' => $siteSection], $owner);
+        foreach (['', '/fields', '/comments', '/history'] as $suffix) {
+            $this->request('GET', $placed.$suffix, 404, headers: $member);
+        }
+        self::assertSame([$second], array_column($this->request('GET', $url, 200, headers: $member)['subtasks'], 'id'));
+        $board = $this->request('GET', $demo.'/board', 200, headers: $member);
+        self::assertSame(1, $board['sections'][1]['tasks'][0]['subtaskCount']);
+        self::assertSame([], $this->request('GET', $url.'/subtask-candidates?query='.$first, 200, headers: $member));
+        $events = $this->request('GET', $url.'/history', 200, headers: $member)['events'];
+        self::assertSame([$second], array_column(array_column($events, 'relatedTask'), 'id'));
+        self::assertSame('Сохранить текст', $this->request('GET', $placed, 200, headers: $owner)['description']);
+        self::assertSame('Сохранить комментарий', $this->request('GET', $placed.'/comments', 200, headers: $owner)[0]['text']);
+
+        $existing = $this->createBoardTask($demo, $demoSection, 'Уточнить согласие', $member);
+        self::assertSame([$existing], array_column($this->request('GET', $url.'/subtask-candidates?query=DV-'.$existing, 200, headers: $member), 'id'));
+        self::assertSame([], $this->request('GET', $url.'/subtask-candidates?query=DV-'.$parent, 200, headers: $member));
+        $old = $this->request('GET', '/api/tasks/'.$existing, 200, headers: $member);
+        $this->request('PUT', $url.'/subtasks/'.$existing, 200, headers: $member);
+        $this->request('PUT', $url.'/subtasks/'.$existing, 409, headers: $member);
+        $this->request('PUT', '/api/tasks/'.$existing.'/subtasks/'.$parent, 409, headers: $member);
+        $this->request('DELETE', $url.'/subtasks/'.$existing, 200, headers: $member);
+        self::assertSame($old, $this->request('GET', '/api/tasks/'.$existing, 200, headers: $member));
+
+        $this->request('POST', $url.'/archive', 200, headers: $owner);
+        $this->request('GET', $internal, 200, headers: $member);
+        $this->request('DELETE', $url.'/archive', 200, headers: $owner);
+        self::assertArrayNotHasKey('archivedAt', $this->request('GET', $internal, 200, headers: $member));
+        $this->request('DELETE', $url.'/subtasks/'.$second, 404, ['projectId' => $demoId, 'sectionId' => $siteSection], $member);
+        self::assertSame($parent, $this->request('GET', $internal, 200, headers: $member)['parent']['id']);
+        $this->request('DELETE', $url.'/subtasks/'.$second, 200, ['projectId' => $demoId, 'sectionId' => $demoSection], $member);
+        $independent = $this->request('GET', $internal, 200, headers: $member);
+        self::assertArrayNotHasKey('parent', $independent);
+        self::assertSame($demoSection, $independent['placements'][0]['sectionId']);
+    }
+
+    public function testConcurrentLinksCannotGiveOneChildTwoParents(): void
+    {
+        [$accountId, , $token] = $this->createAccount();
+        $owner = ['HTTP_AUTHORIZATION' => 'Bearer '.$token];
+        $project = $this->createProjectForBoard($owner);
+        $section = $this->request('GET', $project.'/board', 200, headers: $owner)['sections'][0]['id'];
+        $first = $this->createBoardTask($project, $section, 'Родитель один', $owner);
+        $second = $this->createBoardTask($project, $section, 'Родитель два', $owner);
+        $child = $this->createBoardTask($project, $section, 'Одна подзадача', $owner);
+        $params = $this->connection->getParams();
+        $observer = DriverManager::getConnection($params);
+        $writerPid = $this->connection->fetchOne('SELECT pg_backend_pid()');
+        $workerCode = <<<'PHP'
+            require 'vendor/autoload.php';
+            [$params, $accountId, $parent, $child] = json_decode(stream_get_contents(STDIN), true, flags: JSON_THROW_ON_ERROR);
+            $db = Doctrine\DBAL\DriverManager::getConnection($params);
+            $db->executeStatement("SET statement_timeout = '10s'");
+            echo $db->fetchOne('SELECT pg_backend_pid()'), PHP_EOL;
+            $history = new App\Board\TaskHistory($db);
+            $service = new App\Board\TaskSubtasks($db, new App\Board\TaskSubtaskStore($db), $history, new App\Board\Boards($db, $history));
+            echo json_encode($service->link($parent, $child, $accountId), JSON_THROW_ON_ERROR);
+            PHP;
+        $worker = null;
+        $this->connection->beginTransaction();
+        try {
+            $this->connection->executeQuery('SELECT pg_advisory_xact_lock(1870111, 6)');
+            $this->connection->insert('task_subtask', ['parent_id' => $first, 'child_id' => $child]);
+            $worker = proc_open([PHP_BINARY, '-r', $workerCode], [
+                0 => ['pipe', 'r'], 1 => ['pipe', 'w'], 2 => ['redirect', 1],
+            ], $pipes, dirname(__DIR__));
+            self::assertIsResource($worker);
+            fwrite($pipes[0], json_encode([$params, $accountId, $second, $child], JSON_THROW_ON_ERROR));
+            fclose($pipes[0]);
+            stream_set_timeout($pipes[1], 12);
+            $workerPid = trim((string) fgets($pipes[1]));
+            self::assertTrue(ctype_digit($workerPid), 'Unexpected worker output: '.$workerPid);
+            $deadline = microtime(true) + 5;
+            do {
+                $blocked = (bool) $observer->fetchOne('SELECT CAST(? AS int) = ANY(pg_blocking_pids(?))', [$writerPid, (int) $workerPid]);
+                if (!$blocked) {
+                    usleep(20_000);
+                }
+            } while (!$blocked && microtime(true) < $deadline);
+            self::assertTrue($blocked, 'A conflicting link must wait for the pending relationship.');
+            $this->connection->commit();
+            $result = stream_get_contents($pipes[1]);
+            fclose($pipes[1]);
+            $status = proc_close($worker);
+            $worker = null;
+            self::assertSame(0, $status, $result);
+            self::assertSame('subtask_unavailable', json_decode($result, true, flags: JSON_THROW_ON_ERROR));
+            self::assertSame($first, (int) $observer->fetchOne('SELECT parent_id FROM task_subtask WHERE child_id = ?', [$child]));
+        } finally {
+            if ($this->connection->isTransactionActive()) {
+                $this->connection->rollBack();
+            }
+            if (is_resource($worker)) {
+                proc_terminate($worker);
+                fclose($pipes[1]);
+                proc_close($worker);
+            }
+            $observer->close();
+        }
+    }
+
     public function testBearerAndSessionShareProjectsAndSessionWritesRequireCsrf(): void
     {
         [$id, $login, $token] = $this->createAccount();
@@ -794,8 +962,9 @@ final class ProjectTest extends WebTestCase
             echo $db->fetchOne('SELECT pg_backend_pid()'), PHP_EOL;
             $user = new App\Entity\User('deletion-worker');
             (new ReflectionProperty($user, 'id'))->setValue($user, $ownerId);
-            $lookup = new App\Board\TaskLookup(new App\Board\Boards($db, new App\Board\TaskHistory($db)));
-            $result = (new App\Board\TaskDeletion($db, new App\Board\TaskArchiveStore($db), $lookup))->delete($taskId, $user, $confirmation);
+            $subtasks = new App\Board\TaskSubtaskStore($db);
+            $lookup = new App\Board\TaskLookup(new App\Board\Boards($db, new App\Board\TaskHistory($db)), $subtasks);
+            $result = (new App\Board\TaskDeletion($db, new App\Board\TaskArchiveStore($db), $lookup, $subtasks))->delete($taskId, $user, $confirmation);
             echo json_encode($result, JSON_THROW_ON_ERROR);
             PHP;
         $worker = null;
@@ -1462,6 +1631,224 @@ final class ProjectTest extends WebTestCase
         }
 
         return $events;
+    }
+
+    public static function writesWaitingForFirstSubtaskPlacement(): iterable
+    {
+        yield 'comment denied after losing access' => ['comment', false];
+        yield 'comment allowed with access to the placement' => ['comment', true];
+        yield 'field denied after losing access' => ['field', false];
+        yield 'text edit denied after losing access' => ['edit', false];
+    }
+
+    #[DataProvider('writesWaitingForFirstSubtaskPlacement')]
+    public function testSubtaskWriteUsesVisibilityAfterWaitingForFirstPlacement(string $operation, bool $visibleAfter): void
+    {
+        [$ownerId, , $ownerToken] = $this->createAccount();
+        [$memberId, $memberLogin, $memberToken] = $this->createAccount();
+        $owner = ['HTTP_AUTHORIZATION' => 'Bearer '.$ownerToken];
+        $member = ['HTTP_AUTHORIZATION' => 'Bearer '.$memberToken];
+        $source = $this->createProjectForBoard($owner);
+        $target = $this->createProjectForBoard($owner);
+        $this->request('POST', $source.'/members', 200, ['login' => $memberLogin], $owner);
+        if ($visibleAfter) {
+            $this->request('POST', $target.'/members', 200, ['login' => $memberLogin], $owner);
+        }
+        $from = $this->request('GET', $source.'/board', 200, headers: $owner)['sections'][0]['id'];
+        $to = $this->request('GET', $target.'/board', 200, headers: $owner)['sections'][0]['id'];
+        $parent = $this->createBoardTask($source, $from, 'Родитель с доступом участника', $owner);
+        $child = $this->request('POST', '/api/tasks/'.$parent.'/subtasks', 201, ['name' => 'Внутренняя подзадача'], $owner)['id'];
+        $this->taskIds[] = $child;
+        $reference = '/api/tasks/'.$child;
+        self::assertSame([], $this->request('GET', $reference, 200, headers: $member)['placements']);
+
+        $params = $this->connection->getParams();
+        $observer = DriverManager::getConnection($params);
+        $writerPid = (int) $this->connection->fetchOne('SELECT pg_backend_pid()');
+        $workerCode = <<<'PHP'
+            require 'vendor/autoload.php';
+            [$params, $operation, $memberId, $child] = json_decode(stream_get_contents(STDIN), true, flags: JSON_THROW_ON_ERROR);
+            $db = Doctrine\DBAL\DriverManager::getConnection($params);
+            $db->executeStatement("SET statement_timeout = '10s'");
+            echo $db->fetchOne('SELECT pg_backend_pid()'), PHP_EOL;
+            $history = new App\Board\TaskHistory($db);
+            $result = match ($operation) {
+                'comment' => (new App\Board\TaskCommentStore($db))->create($child, $memberId, 'Текст после ожидания', App\Board\TaskCommentSource::Api),
+                'field' => (new App\Board\TaskFields($db, new App\Board\TaskFieldStore($db), $history))
+                    ->change($child, $memberId, 'deadline', (object) ['value' => '2026-12-29']),
+                'edit' => (new App\Board\TaskSubtasks($db, new App\Board\TaskSubtaskStore($db), $history, new App\Board\Boards($db, $history)))
+                    ->edit($child, $memberId, null, 'Текст после ожидания'),
+            };
+            echo json_encode($result, JSON_THROW_ON_ERROR);
+            PHP;
+
+        $worker = null;
+        $this->connection->beginTransaction();
+        try {
+            $history = new TaskHistory($this->connection);
+            $subtasks = new \App\Board\TaskSubtasks(
+                $this->connection, new \App\Board\TaskSubtaskStore($this->connection), $history,
+                new Boards($this->connection, $history),
+            );
+            $placement = $subtasks->place($child, $ownerId, (int) basename($target), $to);
+            self::assertIsArray($placement);
+            self::assertSame($to, $placement['sectionId']);
+
+            $worker = proc_open([PHP_BINARY, '-r', $workerCode], [
+                0 => ['pipe', 'r'], 1 => ['pipe', 'w'], 2 => ['redirect', 1],
+            ], $pipes, dirname(__DIR__));
+            self::assertIsResource($worker);
+            fwrite($pipes[0], json_encode([$params, $operation, $memberId, $child], JSON_THROW_ON_ERROR));
+            fclose($pipes[0]);
+            stream_set_timeout($pipes[1], 12);
+            $workerPid = trim((string) fgets($pipes[1]));
+            self::assertTrue(ctype_digit($workerPid), 'Unexpected worker output: '.$workerPid);
+            $deadline = microtime(true) + 5;
+            do {
+                $blocked = (bool) $observer->fetchOne('SELECT CAST(? AS int) = ANY(pg_blocking_pids(?))', [$writerPid, (int) $workerPid]);
+                if (!$blocked) {
+                    usleep(20_000);
+                }
+            } while (!$blocked && microtime(true) < $deadline);
+            self::assertTrue($blocked, 'The waiting write must use its own connection and wait for placement to commit.');
+            $this->connection->commit();
+
+            $response = stream_get_contents($pipes[1]);
+            fclose($pipes[1]);
+            $exit = proc_close($worker);
+            $worker = null;
+            self::assertSame(0, $exit, $response);
+            $result = json_decode($response, true, flags: JSON_THROW_ON_ERROR);
+            $comments = $this->request('GET', $reference.'/comments', 200, headers: $owner);
+            if ($visibleAfter) {
+                self::assertSame('Текст после ожидания', $result['text']);
+                self::assertSame($memberId, $result['author']['id']);
+                self::assertSame([$result], $comments);
+                self::assertSame($to, $this->request('GET', $reference, 200, headers: $member)['placements'][0]['sectionId']);
+            } else {
+                self::assertSame([], $comments, 'A request which lost access must not insert a comment.');
+                self::assertSame('edit' === $operation ? 'task_not_found' : null, $result);
+                self::assertNull($observer->fetchOne('SELECT deadline FROM task WHERE id = ?', [$child]));
+                self::assertSame('', $observer->fetchOne('SELECT description FROM task WHERE id = ?', [$child]));
+                self::assertNotContains('updated', array_column($this->taskHistory($child), 'operation'));
+                $this->request('GET', $reference, 404, headers: $member);
+            }
+        } finally {
+            if ($this->connection->isTransactionActive()) {
+                $this->connection->rollBack();
+            }
+            if (is_resource($worker)) {
+                proc_terminate($worker);
+                fclose($pipes[1]);
+                proc_close($worker);
+            }
+            $observer->close();
+        }
+    }
+
+    public static function firstSubtaskPlacementOperations(): iterable
+    {
+        yield 'place while parent placement is removed' => ['place'];
+        yield 'detach while source project membership is revoked' => ['detach'];
+    }
+
+    #[DataProvider('firstSubtaskPlacementOperations')]
+    public function testFirstSubtaskPlacementRechecksSourceAfterWaitingForTarget(string $operation): void
+    {
+        [$ownerId, , $ownerToken] = $this->createAccount();
+        [$memberId, $memberLogin, $memberToken] = $this->createAccount();
+        $owner = ['HTTP_AUTHORIZATION' => 'Bearer '.$ownerToken];
+        $member = ['HTTP_AUTHORIZATION' => 'Bearer '.$memberToken];
+        $source = $this->createProjectForBoard($owner);
+        $other = $this->createProjectForBoard($owner);
+        $target = $this->createProjectForBoard($owner);
+        $sourceId = (int) basename($source);
+        $otherId = (int) basename($other);
+        $targetId = (int) basename($target);
+        $this->request('POST', $source.'/members', 200, ['login' => $memberLogin], $owner);
+        $this->request('POST', $target.'/members', 200, ['login' => $memberLogin], $owner);
+        $from = $this->request('GET', $source.'/board', 200, headers: $owner)['sections'][0]['id'];
+        $alternative = $this->request('GET', $other.'/board', 200, headers: $owner)['sections'][0]['id'];
+        $to = $this->request('GET', $target.'/board', 200, headers: $member)['sections'][0]['id'];
+        $parent = $this->createBoardTask($source, $from, 'Родитель с двумя размещениями', $owner);
+        $this->request('POST', $source.'/tasks/'.$parent.'/placements', 201,
+            ['targetProjectId' => $otherId, 'sectionId' => $alternative], $owner);
+        $child = $this->request('POST', '/api/tasks/'.$parent.'/subtasks', 201, ['name' => 'Подзадача без размещения'], $owner)['id'];
+        $this->taskIds[] = $child;
+        $reference = '/api/tasks/'.$child;
+        self::assertSame($parent, $this->request('GET', $reference, 200, headers: $member)['parent']['id']);
+
+        $params = $this->connection->getParams();
+        $observer = DriverManager::getConnection($params);
+        $ownerBoards = new Boards($observer, new TaskHistory($observer));
+        $writerPid = (int) $this->connection->fetchOne('SELECT pg_backend_pid()');
+        $workerCode = <<<'PHP'
+            require 'vendor/autoload.php';
+            [$params, $operation, $parent, $child, $memberId, $projectId, $sectionId] =
+                json_decode(stream_get_contents(STDIN), true, flags: JSON_THROW_ON_ERROR);
+            $db = Doctrine\DBAL\DriverManager::getConnection($params);
+            $db->executeStatement("SET statement_timeout = '10s'");
+            echo $db->fetchOne('SELECT pg_backend_pid()'), PHP_EOL;
+            $history = new App\Board\TaskHistory($db);
+            $service = new App\Board\TaskSubtasks($db, new App\Board\TaskSubtaskStore($db), $history, new App\Board\Boards($db, $history));
+            $result = 'place' === $operation
+                ? $service->place($child, $memberId, $projectId, $sectionId)
+                : $service->detach($parent, $child, $memberId, $projectId, $sectionId);
+            echo json_encode($result, JSON_THROW_ON_ERROR);
+            PHP;
+
+        $worker = null;
+        $this->connection->beginTransaction();
+        try {
+            $this->connection->fetchOne('SELECT id FROM project WHERE id = ? FOR NO KEY UPDATE', [$targetId]);
+            $worker = proc_open([PHP_BINARY, '-r', $workerCode], [
+                0 => ['pipe', 'r'], 1 => ['pipe', 'w'], 2 => ['redirect', 1],
+            ], $pipes, dirname(__DIR__));
+            self::assertIsResource($worker);
+            fwrite($pipes[0], json_encode([$params, $operation, $parent, $child, $memberId, $targetId, $to], JSON_THROW_ON_ERROR));
+            fclose($pipes[0]);
+            stream_set_timeout($pipes[1], 12);
+            $workerPid = trim((string) fgets($pipes[1]));
+            self::assertTrue(ctype_digit($workerPid), 'Unexpected worker output: '.$workerPid);
+            $deadline = microtime(true) + 5;
+            do {
+                $blocked = (bool) $observer->fetchOne('SELECT CAST(? AS int) = ANY(pg_blocking_pids(?))', [$writerPid, (int) $workerPid]);
+                if (!$blocked) {
+                    usleep(20_000);
+                }
+            } while (!$blocked && microtime(true) < $deadline);
+            self::assertTrue($blocked, 'Placement must wait for the target project after checking the source.');
+
+            $observer->executeStatement("SET statement_timeout = '3s'");
+            if ('place' === $operation) {
+                self::assertSame(['id' => $parent], $ownerBoards->removePlacement($sourceId, $parent, $ownerId));
+            } else {
+                self::assertSame(1, $observer->delete('project_member', ['project_id' => $sourceId, 'user_id' => $memberId]));
+            }
+            $this->connection->commit();
+
+            $response = stream_get_contents($pipes[1]);
+            fclose($pipes[1]);
+            $exit = proc_close($worker);
+            $worker = null;
+            self::assertSame(0, $exit, $response);
+            self::assertSame([], $observer->fetchFirstColumn('SELECT project_id FROM task_placement WHERE task_id = ?', [$child]),
+                'Losing access while waiting must not create a placement on the target board.');
+            self::assertSame('task_not_found', json_decode($response, true, flags: JSON_THROW_ON_ERROR));
+            $this->request('GET', $reference, 404, headers: $member);
+            self::assertSame($parent, $this->request('GET', $reference, 200, headers: $owner)['parent']['id']);
+            self::assertNotContains('placement_added', array_column($this->taskHistory($child), 'operation'));
+        } finally {
+            if ($this->connection->isTransactionActive()) {
+                $this->connection->rollBack();
+            }
+            if (is_resource($worker)) {
+                proc_terminate($worker);
+                fclose($pipes[1]);
+                proc_close($worker);
+            }
+            $observer->close();
+        }
     }
 
     public static function concurrentBoardWrites(): iterable

@@ -7,6 +7,7 @@ use App\Board\BoardSelection;
 use App\Board\SavedViewStore;
 use App\Board\TaskFieldDisplay;
 use App\Board\TaskFieldStore;
+use App\Board\TaskSubtaskStore;
 use App\Entity\Project;
 use App\Entity\User;
 use App\Project\Projects;
@@ -30,6 +31,7 @@ final class BoardController
         private TaskFieldDisplay $fieldDisplay,
         private BoardSelection $selection,
         private SavedViewStore $savedViews,
+        private TaskSubtaskStore $subtasks,
     ) {
     }
 
@@ -88,6 +90,21 @@ final class BoardController
             unset($section);
             $board['fieldDisplay'] = $display;
         }
+        $taskIds = array_column(array_merge(...array_column($board['sections'], 'tasks')), 'id');
+        $links = $this->subtasks->visibleLinks($taskIds, $user->getId());
+        foreach ($board['sections'] as &$section) {
+            foreach ($section['tasks'] as &$task) {
+                $relationships = $links[$task['id']] ?? [];
+                if (isset($relationships['subtasks'])) {
+                    $task['subtaskCount'] = count($relationships['subtasks']);
+                }
+                if (isset($relationships['parent'])) {
+                    $task['parent'] = $relationships['parent'];
+                }
+            }
+            unset($task);
+        }
+        unset($section);
         if (isset($saved)) {
             $board['savedView'] = $saved;
         }

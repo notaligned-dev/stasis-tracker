@@ -1,6 +1,9 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, useTemplateRef } from 'vue'
-import { getTaskById, ProjectRequestError, restoreTask, type TaskDetails, type TaskField } from './projectApi'
+import { getTaskById, editTaskById, ProjectRequestError, restoreTask, type ProjectFields, type TaskDetails, type TaskField } from './projectApi'
+import TaskParentLink from './TaskParentLink.vue'
+import BoardEditor from './BoardEditor.vue'
+import TaskRelationships from './TaskRelationships.vue'
 import TaskActionMenu from './TaskActionMenu.vue'
 import TaskCopyActions from './TaskCopyActions.vue'
 import TaskDeleteDialog from './TaskDeleteDialog.vue'
@@ -15,6 +18,9 @@ const loading = ref(true)
 const missing = ref(false)
 const restoring = ref(false)
 const restoreError = ref('')
+const editing = ref(false)
+const saving = ref(false)
+const editError = ref('')
 const deleteDialog = ref<{ taskId: number; projectId: number }>()
 const deleteMenu = useTemplateRef('deleteMenu')
 const article = useTemplateRef('article')
@@ -35,9 +41,9 @@ function acceptFields(taskId: number, fields: TaskField[]) {
   if (task.value?.id === taskId) taskFields.value = fields
 }
 
-async function loadTask() {
-  loading.value = true
-  taskFields.value = undefined
+async function loadTask(showLoading = true) {
+  loading.value = showLoading
+  if (showLoading) taskFields.value = undefined
   missing.value = false
   try {
     const result = await getTaskById(props.taskId, controller.signal)
@@ -109,7 +115,47 @@ function returnAfterDelete() {
   window.location.replace('/projects/' + projectId + '/archive?deleted=1')
 }
 
-onMounted(() => loadTask())
+
+async function saveTask(fields: Partial<ProjectFields>) {
+  if (!task.value || saving.value) return
+  const id = task.value.id
+  saving.value = true
+  editError.value = ''
+  try {
+    const updated = await editTaskById(id, fields, props.accountId)
+    if (!controller.signal.aborted && task.value?.id === id) {
+      Object.assign(task.value, updated)
+      historyRevision.value++
+      editing.value = false
+      await nextTick()
+      article.value?.focus({ preventScroll: true })
+    }
+  } catch (failure) {
+    if (controller.signal.aborted) return
+    if (failure instanceof ProjectRequestError && failure.code === 'session_changed') emit('session-changed')
+    else if (failure instanceof ProjectRequestError && failure.status === 401) emit('unauthenticated')
+    else if (failure instanceof ProjectRequestError && failure.status === 404) await loadTask()
+    else editError.value = 'Не удалось сохранить задачу. Попробуйте ещё раз.'
+  } finally {
+    saving.value = false
+  }
+}
+
+async function relationshipsChanged() {
+  await loadTask(false)
+  historyRevision.value++
+}
+
+async function focusReturnedSubtask() {
+  await loadTask()
+  const id = window.location.hash.match(/^#subtask-[1-9]\d*$/)?.[0].slice(1)
+  if (id) {
+    await nextTick()
+    document.getElementById(id)?.focus()
+  }
+}
+
+onMounted(focusReturnedSubtask)
 onBeforeUnmount(() => controller.abort())
 </script>
 
@@ -121,38 +167,37 @@ onBeforeUnmount(() => controller.abort())
     <p v-if="loading" class="task-state" role="status">Загружаем задачу…</p>
     <template v-else-if="task">
       <header>
+        <TaskParentLink v-if="task.parent" class="direct-parent" :task="task" :project-id="archiveProjectId" />
         <p class="task-id">{{ task.archivedAt ? origin?.key ?? 'ID ' + task.id : 'ID ' + task.id }}
           <span v-if="task.archivedAt" class="tag archive-tag">В архиве</span>
         </p>
         <h2>{{ task.name }}</h2>
       </header>
+      <BoardEditor v-if="editing" title="Редактирование задачи" submit-label="Сохранить задачу"
+        :initial="task" task :pending="saving" :error="editError" @cancel="editing = false" @submit="saveTask" />
+      <template v-else>
       <h3 v-if="!task.archivedAt">Описание</h3>
       <p v-if="task.description" class="task-description">{{ task.description }}</p>
       <p v-else class="task-description empty">Описание пока не добавлено.</p>
       <p v-if="restoreError" class="message" role="alert">{{ restoreError }}</p>
       <TaskFieldValues :task-id="task.id" :initial="taskFields" :write="fieldWrites.states.get(task.id)" :read-only="!!task.archivedAt"
         @values="acceptFields" @save="fieldWrites.save" @unauthenticated="emit('unauthenticated')" />
-      <section v-if="task.archivedAt" class="archive-placements" aria-labelledby="archive-placements-title">
-        <h3 id="archive-placements-title">Размещение при архивации</h3>
-        <ul>
-          <li v-for="placement in task.placements" :key="placement.projectId">
-            <strong>{{ placement.projectName }}</strong>
-            <span>{{ placement.sectionName }}</span>
-          </li>
-        </ul>
-      </section>
-      <footer v-else>
+      <TaskRelationships :task="task" :account-id="accountId" :project-id="archiveProjectId"
+        @changed="relationshipsChanged" @unauthenticated="emit('unauthenticated')" @session-changed="emit('session-changed')" />
+      <footer v-if="!task.archivedAt">
+        <button class="button button-primary direct-edit" type="button" @click="editError = ''; editing = true">Редактировать</button>
         <TaskCopyActions :task-id="task.id" />
       </footer>
       <TaskDiscussionTabs class="page-discussion" :task-id="task.id" :account-id="accountId" :history-revision="historyRevision" :read-only="!!task.archivedAt"
         @unauthenticated="emit('unauthenticated')" />
-      <div v-if="task.archivedAt" class="archive-restore">
+      <div v-if="task.archivedAt && origin" class="archive-restore">
         <button class="button button-primary" type="button" :disabled="restoring" @click="restore">
           {{ restoring ? 'Восстанавливаем…' : 'Восстановить' }}
         </button>
         <TaskActionMenu v-if="task.deleteConfirmation" ref="deleteMenu" :task-id="task.id" :task-name="task.name"
           :disabled="restoring" id-prefix="archive-task" archived @delete="openDelete" />
       </div>
+      </template>
     </template>
     <p v-else-if="missing" class="message task-state" role="alert">Задача недоступна.</p>
     <template v-else>
@@ -167,6 +212,7 @@ onBeforeUnmount(() => controller.abort())
 </template>
 
 <style scoped>
+.direct-edit, .direct-parent { margin-bottom: .6rem; }
 .task-page {
   max-width: 48rem;
   margin: clamp(1.5rem, 3.5vw, 3rem) auto 2rem;
@@ -218,13 +264,6 @@ onBeforeUnmount(() => controller.abort())
 .archive-task-page { position: relative; max-width: none; margin: .85rem 0 0; }
 .archive-task-page .task-description { margin-top: .75rem; color: var(--color-muted); }
 .archive-tag { display: inline-block; margin-inline-start: .6rem; }
-.archive-placements { margin-top: .8rem; border-top: 1px solid var(--color-border); }
-.archive-placements h3 { margin-top: .85rem; }
-.archive-placements ul { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(15rem, 100%), 1fr)); gap: .55rem;
-  margin: 0; padding: 0; list-style: none; }
-.archive-placements li { display: grid; gap: .2rem; padding: .65rem .75rem; border: 1px solid var(--color-border);
-  border-radius: .5rem; background: var(--color-column); font-size: .9rem; }
-.archive-placements li span { color: var(--color-muted); }
 .archive-restore { display: flex; align-items: center; gap: .5rem; }
 .archive-restore .button { min-height: 2.75rem; }
 @media (min-width: 46.01rem) {

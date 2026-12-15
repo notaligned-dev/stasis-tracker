@@ -25,16 +25,13 @@ final class TaskFieldStore
         }
         // Access is checked for the task. Its fields come from all its placements
         // and from previously filled fields that stay attached after removal.
-        $rows = $this->connection->fetchAllAssociative(TaskVisibility::PROJECTS.<<<'SQL'
+        $rows = $this->connection->fetchAllAssociative(TaskVisibility::ACCESS.<<<'SQL'
             ,
             selected AS (
                 SELECT task.id, task.deadline
                 FROM task
-                WHERE task.id IN (:task_ids) AND EXISTS (
-                    SELECT 1 FROM task_placement p
-                    JOIN visible_projects ON visible_projects.id = p.project_id
-                    WHERE p.task_id = task.id
-                )
+                JOIN visible_tasks visible ON visible.task_id = task.id
+                WHERE task.id IN (:task_ids)
             ),
             applicable AS (
                 SELECT p.task_id, field.id AS field_id
@@ -65,13 +62,6 @@ final class TaskFieldStore
         }
 
         return $fields;
-    }
-
-    public function lockEditableTask(int $taskId, int $accountId): bool
-    {
-        return false !== $this->connection->fetchOne(TaskVisibility::EDITABLE.<<<'SQL'
-            SELECT id FROM editable_task
-            SQL, TaskVisibility::parameters($taskId, $accountId));
     }
 
     public function write(int $taskId, string $key, ?string $value): void

@@ -7,7 +7,7 @@ use App\Entity\User;
 
 final class TaskLookup
 {
-    public function __construct(private Boards $boards)
+    public function __construct(private Boards $boards, private TaskSubtaskStore $subtasks)
     {
     }
 
@@ -27,22 +27,15 @@ final class TaskLookup
             return null;
         }
 
-        $placements = [];
         $requestedCode = strtoupper($parts[1]);
         $matches = '' === $requestedCode;
+        $placements = [];
         foreach ($rows as $row) {
-            $placement = [
-                'projectId' => (int) $row['project_id'],
-                'projectName' => $row['project_name'],
-                'sectionId' => (int) $row['section_id'],
-                'sectionName' => $row['section_name'],
-                'position' => (int) $row['position'],
-            ];
-            if (null !== $row['code']) {
-                $placement['key'] = $row['code'].'-'.$taskId;
-                $matches = $matches || $requestedCode === $row['code'];
+            if (null === $row['project_id']) {
+                continue;
             }
-            $placements[] = $placement;
+            $placements[] = self::placement($row, $taskId);
+            $matches = $matches || $requestedCode === $row['code'];
         }
 
         if (!$matches) {
@@ -58,18 +51,35 @@ final class TaskLookup
             $task['archivedAt'] = TaskArchiveStore::archiveDate($rows[0]['archived_at']);
         }
         if (null !== $rows[0]['deletion_archive_event']) {
+            $internal = array_map(static fn (array $row): array => ['id' => (int) $row['id'], 'name' => $row['name']],
+                $this->subtasks->internalChildren($taskId));
+            if ($internal) {
+                $task['deleteSubtasks'] = $internal;
+            }
             // The archive event changes even when restoration and re-archiving have the same timestamp.
             $task['deleteConfirmation'] = hash('sha256', json_encode([
                 $user->getId(),
                 $taskId,
                 $task['archivedAt'],
                 (string) $rows[0]['deletion_archive_event'],
+                $internal,
                 array_map(static fn (array $placement): array => [
                     $placement['projectId'], $placement['sectionId'], $placement['position'],
                 ], $placements),
             ], JSON_THROW_ON_ERROR));
         }
 
-        return $task;
+        return $task + ($this->subtasks->visibleLinks([$taskId], $user->getId())[$taskId] ?? []);
+    }
+
+    public static function placement(array $row, int $taskId): array
+    {
+        return [
+            'projectId' => (int) $row['project_id'],
+            'projectName' => $row['project_name'],
+            'sectionId' => (int) $row['section_id'],
+            'sectionName' => $row['section_name'],
+            'position' => (int) $row['position'],
+        ] + (null === $row['code'] ? [] : ['key' => $row['code'].'-'.$taskId]);
     }
 }

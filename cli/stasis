@@ -11,6 +11,7 @@ use Stasis\Cli\ProjectSectionCommand;
 use Stasis\Cli\TaskCommentCommand;
 use Stasis\Cli\TaskDeleteCommand;
 use Stasis\Cli\TaskFieldCommand;
+use Stasis\Cli\TaskSubtaskCommand;
 use Stasis\Cli\WhoAmICommand;
 use Symfony\Component\Console\Application;
 
@@ -42,5 +43,8 @@ foreach (array_keys(TaskCommentCommand::ACTIONS) as $action) {
 }
 foreach (array_keys(TaskFieldCommand::ACTIONS) as $action) {
     $application->addCommand(new TaskFieldCommand($action, $api));
+}
+foreach (array_keys(TaskSubtaskCommand::ACTIONS) as $action) {
+    $application->addCommand(new TaskSubtaskCommand($action, $api));
 }
 $application->run();

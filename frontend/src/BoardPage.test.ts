@@ -316,6 +316,8 @@ function mountDiscussion(debate: (url: string, options?: RequestInit) => Respons
     if (url === '/api/projects/42') return Response.json(project)
     if (url === '/api/projects/42/board?include=fields') return Response.json(board([first, second]))
     if (url === '/api/auth/csrf') return Response.json({ projects: 'project-token' })
+    const task = [first, second].find(item => url === '/api/tasks/' + item.id)
+    if (task) return Response.json({ ...task, placements: [{ projectId: 42 }] })
     return debate(url, options)
   }))
   const wrapper = mount(BoardPage, { props: { projectId: '42', userId: 7 }, attachTo: document.body })
@@ -432,6 +434,38 @@ it('ignores a late response from a hidden tab or another task', async () => {
   await flushPromises()
   expect(view.rows()).toEqual(['Вторая задача'])
   expect(view.field().element.value).toBe('')
+})
+
+
+it('opens an internal subtask without leaving the board and restores focus on return', async () => {
+  const parent = {
+    ...first,
+    placements: [{ projectId: 42, projectName: project.name, sectionId: 21, sectionName: 'К работе', position: 0 }],
+  }
+  const child = { id: 33, name: 'Проверить отправку', description: 'Проверить ошибку.', placements: [], parent }
+  vi.stubGlobal('fetch', vi.fn(async (url: string) => {
+    if (url === '/api/projects') return Response.json([project])
+    if (url === '/api/project-sections') return Response.json([])
+    if (url === '/api/projects/42') return Response.json(project)
+    if (url === '/api/projects/42/board?include=fields') return Response.json(board([first]))
+    if (url === '/api/tasks/11') return Response.json({ ...parent, subtasks: [child] })
+    if (url === '/api/tasks/33') return Response.json(child)
+    if (url === '/api/tasks/33/fields') return Response.json([{ key: 'deadline', name: 'Срок', type: 'date', value: null }])
+    throw new Error('Unexpected request to ' + url)
+  }))
+  const wrapper = mount(BoardPage, { props: { projectId: '42', userId: 7 }, attachTo: document.body })
+  await flushPromises()
+  await wrapper.get('#task-title-11').trigger('click')
+  await flushPromises()
+  const subtask = () => wrapper.get('#subtask-33')
+  expect(subtask().attributes('href')).toBe('/tasks/33')
+  await subtask().trigger('click')
+  await flushPromises()
+  expect(wrapper.get('#task-panel h3').text()).toBe(child.name)
+  await wrapper.get('#task-panel .parent-link').trigger('click')
+  await flushPromises()
+  expect(wrapper.get('#task-panel h3').text()).toBe(parent.name)
+  expect(document.activeElement).toBe(subtask().element)
 })
 
 function historyEdit(name: string) {

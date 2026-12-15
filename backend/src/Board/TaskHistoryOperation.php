@@ -11,4 +11,7 @@ enum TaskHistoryOperation: string
     case PlacementRemoved = 'placement_removed';
     case Archived = 'archived';
     case Restored = 'restored';
+    case SubtaskCreated = 'subtask_created';
+    case SubtaskLinked = 'subtask_linked';
+    case SubtaskUnlinked = 'subtask_unlinked';
 }

@@ -1019,14 +1019,14 @@ test('постоянная ссылка открывает отдельную з
   const standalone = await context.newPage()
   await standalone.bringToFront()
   await standalone.goto(permalink)
-  const assertStandalone = async (tab: Page) => {
+  const assertStandalone = async (tab: Page, visibleProjects: Project[] = [source, target]) => {
     const main = tab.getByRole('main')
     await expect(main.getByRole('heading', { name })).toBeVisible()
     await expect(main.getByText(`ID ${task.id}`, { exact: true })).toBeVisible()
     await expect(main.getByText(description, { exact: true })).toBeVisible()
-    await expect(main.getByText(source.name, { exact: true })).toHaveCount(0)
-    await expect(main.getByText(target.name, { exact: true })).toHaveCount(0)
-    await expect(main.getByRole('button', { name: 'Редактировать' })).toHaveCount(0)
+    const placements = main.getByRole('region', { name: 'Размещения', exact: true })
+    await expect(placements.getByRole('link')).toHaveText(visibleProjects.map(project => project.name))
+    await expect(main.getByRole('button', { name: 'Редактировать', exact: true })).toBeVisible()
     await expect(tab.getByRole('complementary')).toHaveCount(0)
     await expect(tab).toHaveURL(permalink)
   }
@@ -1046,7 +1046,7 @@ test('постоянная ссылка открывает отдельную з
     cli('projects:members:add', source.id, 'board-member')
     const member = await memberContext.newPage()
     await signIn(member, 'board-member', pathname)
-    await assertStandalone(member)
+    await assertStandalone(member, [source])
     const outsider = await outsiderContext.newPage()
     await signIn(outsider, 'board-outsider', pathname)
     await expect(outsider.getByRole('alert')).toHaveText('Задача недоступна.')
@@ -1843,7 +1843,8 @@ test('SA-103 — архив общей задачи, актуальные пра
     await mobilePage.getByRole('button', { name: 'Восстановить', exact: true }).click()
     await expect(mobilePage.getByRole('alert')).toContainText('Не удалось выполнить действие.')
     await expect(mobilePage.getByText(source.name, { exact: true })).toHaveCount(0)
-    await expect(mobilePage.getByRole('region', { name: 'Поля задачи' }).getByText('Анна Волкова', { exact: true })).toHaveCount(0)
+    // Task values remain shared while the account can read the remaining placement.
+    await expect(mobilePage.getByRole('region', { name: 'Поля задачи' }).getByText('Анна Волкова', { exact: true })).toBeVisible()
     cli('projects:members:add', source.id, 'board-member')
     await mobilePage.reload()
     await mobilePage.getByRole('button', { name: 'Восстановить', exact: true }).click()
@@ -2325,108 +2326,6 @@ test('история показывает правку и перенос на о
   }
 })
 
-test('два пользователя видят общую задачу и порядок обоих размещений после перезапуска', async ({ browser, page }) => {
-  test.setTimeout(180_000)
-  const ownerLogin = 'board-owner'
-  const memberLogin = 'board-member'
-  const memberToken = process.env.STASIS_E2E_MEMBER_TOKEN
-  const memberCli = cliClient(memberToken)
-  const owner = cli<{ id: number; login: string }>('whoami')
-  const member = memberCli<{ id: number; login: string }>('whoami')
-  expect([owner.login, member.login]).toEqual([ownerLogin, memberLogin])
-
-  const source = cli<Project>('projects:create', 'MVP — Разработка', '--description=Первая доска')
-  cli<ProjectMember>('projects:members:add', source.id, memberLogin)
-  await signIn(page, memberLogin)
-  const targetName = 'MVP — Проверка'
-  await page.getByLabel('Название', { exact: true }).fill(targetName)
-  await page.getByLabel('Описание', { exact: true }).fill('Вторая доска')
-  await page.getByRole('button', { name: 'Создать проект' }).click()
-  await page.getByRole('link', { name: targetName, exact: true }).click()
-  await page.getByLabel('Логин пользователя').fill(ownerLogin)
-  await page.getByRole('button', { name: 'Добавить участника' }).click()
-  await expect(page.getByText(ownerLogin + ' — участник')).toBeVisible()
-  const target = memberCli<Project[]>('projects:list').find(({ name }) => name === targetName)!
-  expect(target.ownerId).toBe(member.id)
-
-  const boardPath = (project: Project) => '/projects/' + project.id + '/board'
-  const [sourceTodo] = cli<ProjectBoard>('projects:board', source.id).sections
-  const [targetTodo, targetDoing] = cli<ProjectBoard>('projects:board', target.id).sections
-  const sourceNeighbor = cli<BoardTask>('tasks:create', source.id, sourceTodo.id, 'Задача разработки')
-  const task = cli<BoardTask>('tasks:create', source.id, sourceTodo.id, 'Общая задача MVP')
-  const targetNeighbor = memberCli<BoardTask>('tasks:create', target.id, targetDoing.id, 'Задача проверки')
-  cli<BoardTask>('tasks:place', source.id, task.id, target.id, targetTodo.id)
-  const reviewer = cli<TaskFieldDefinition>('projects:field-create', source.id, 'text', 'Проверяющий')
-  cli('tasks:field-set', task.id, reviewer.key, 'Анна Волкова')
-  memberCli('tasks:field-set', task.id, 'deadline', '2028-02-29')
-  const fieldsBefore = cli<TaskField[]>('tasks:fields', task.id)
-  expect(fieldsBefore.map(field => field.value)).toEqual(['2028-02-29', 'Анна Волкова'])
-
-  await page.getByRole('link', { name: 'Открыть доску' }).click()
-  const card = page.getByRole('article').filter({ has: page.getByText('ID ' + task.id, { exact: true }) })
-  const editor = await openTaskEditor(page, card)
-  const name = 'Общая задача MVP — уточнена'
-  const description = 'Обновлено на доске проверки'
-  await editor.getByLabel('Название задачи').fill(name)
-  await editor.getByLabel('Описание задачи').fill(description)
-  await editor.getByRole('button', { name: 'Сохранить задачу' }).click()
-  await expect(card.getByRole('heading', { name, exact: true })).toBeVisible()
-
-  await selectCardAction(card, 'Переместить')
-  const move = page.getByRole('form', { name: 'Перемещение задачи' })
-  await move.getByLabel('Колонка').selectOption(String(targetDoing.id))
-  await move.getByLabel('Позиция').selectOption(String(targetNeighbor.id))
-  await move.getByRole('button', { name: 'Переместить', exact: true }).click()
-  const titles = (view: Page, section: string) => view.getByRole('region', { name: section, exact: true })
-    .getByRole('heading', { level: 4 })
-  await expect(titles(page, targetDoing.name)).toHaveText([name, targetNeighbor.name])
-
-  const sourceBefore = cli<ProjectBoard>('projects:board', source.id)
-  const targetBefore = memberCli<ProjectBoard>('projects:board', target.id)
-  expect(sourceBefore.sections[0].tasks).toEqual([sourceNeighbor, { ...task, name, description }])
-  expect(targetBefore.sections[0].tasks).toEqual([])
-  expect(targetBefore.sections[1].tasks).toEqual([
-    { ...task, name, description, sectionId: targetDoing.id, position: 0 },
-    { ...targetNeighbor, position: 1 },
-  ])
-  const sourceMembers = cli<ProjectMember[]>('projects:members:list', source.id)
-  const targetMembers = memberCli<ProjectMember[]>('projects:members:list', target.id)
-  expect(sourceMembers).toContainEqual({ ...member, role: 'member' })
-  expect(targetMembers).toContainEqual({ ...owner, role: 'member' })
-
-  const restartedUrl = await test.step('пересоздаёт контейнеры Compose с сохранением тома', () => {
-    standCompose('down')
-    standCompose('up', '--detach', '--wait', '--wait-timeout', '90', '--no-build')
-    return new URL('http://' + standCompose('port', 'frontend', '80'))
-  })
-
-  const restartedApiUrl = new URL('api', restartedUrl).href
-  const ownerAfter = cliClient(process.env.STASIS_E2E_TOKEN, restartedApiUrl)
-  const memberAfter = cliClient(memberToken, restartedApiUrl)
-  expect(ownerAfter('whoami')).toEqual(owner)
-  expect(memberAfter('whoami')).toEqual(member)
-  expect(ownerAfter('projects:show', source.id)).toEqual(source)
-  expect(memberAfter('projects:show', target.id)).toEqual(target)
-  expect(ownerAfter('projects:members:list', source.id)).toEqual(sourceMembers)
-  expect(memberAfter('projects:members:list', target.id)).toEqual(targetMembers)
-  expect(ownerAfter('projects:board', source.id)).toEqual(sourceBefore)
-  expect(memberAfter('projects:board', target.id)).toEqual(targetBefore)
-  expect(ownerAfter('tasks:fields', task.id)).toEqual(fieldsBefore)
-  expect(memberAfter('tasks:fields', task.id)).toEqual(fieldsBefore)
-
-  const reopened = await browser.newPage({ baseURL: restartedUrl.href })
-  try {
-    await signIn(reopened, ownerLogin, boardPath(source))
-    await expect(titles(reopened, sourceTodo.name)).toHaveText([sourceNeighbor.name, name])
-    await expect(reopened.getByText(description, { exact: true })).toBeVisible()
-    await reopened.goto(boardPath(target))
-    await expect(titles(reopened, targetDoing.name)).toHaveText([name, targetNeighbor.name])
-    await expect(reopened.getByText(description, { exact: true })).toBeVisible()
-  } finally {
-    await reopened.close()
-  }
-})
-
 test('SA-1: удаление архивной задачи, права, отмена и устаревшее подтверждение', async ({ browser, page }, testInfo) => {
   test.setTimeout(120_000)
   if (new URL(apiUrl).port === '8080') throw new Error('SA-1 requires an isolated E2E instance.')
@@ -2581,5 +2480,108 @@ test('SA-1: удаление архивной задачи, права, отме
     expect(missingCli.stdout).toBe('')
   } finally {
     await Promise.all([mobile.close(), member.close(), partial.close()])
+  }
+})
+
+// Run last because recreating Compose can change the loopback port shared by the other tests.
+test('два пользователя видят общую задачу и порядок обоих размещений после перезапуска', async ({ browser, page }) => {
+  test.setTimeout(180_000)
+  const ownerLogin = 'board-owner'
+  const memberLogin = 'board-member'
+  const memberToken = process.env.STASIS_E2E_MEMBER_TOKEN
+  const memberCli = cliClient(memberToken)
+  const owner = cli<{ id: number; login: string }>('whoami')
+  const member = memberCli<{ id: number; login: string }>('whoami')
+  expect([owner.login, member.login]).toEqual([ownerLogin, memberLogin])
+
+  const source = cli<Project>('projects:create', 'MVP — Разработка', '--description=Первая доска')
+  cli<ProjectMember>('projects:members:add', source.id, memberLogin)
+  await signIn(page, memberLogin)
+  const targetName = 'MVP — Проверка'
+  await page.getByLabel('Название', { exact: true }).fill(targetName)
+  await page.getByLabel('Описание', { exact: true }).fill('Вторая доска')
+  await page.getByRole('button', { name: 'Создать проект' }).click()
+  await page.getByRole('link', { name: targetName, exact: true }).click()
+  await page.getByLabel('Логин пользователя').fill(ownerLogin)
+  await page.getByRole('button', { name: 'Добавить участника' }).click()
+  await expect(page.getByText(ownerLogin + ' — участник')).toBeVisible()
+  const target = memberCli<Project[]>('projects:list').find(({ name }) => name === targetName)!
+  expect(target.ownerId).toBe(member.id)
+
+  const boardPath = (project: Project) => '/projects/' + project.id + '/board'
+  const [sourceTodo] = cli<ProjectBoard>('projects:board', source.id).sections
+  const [targetTodo, targetDoing] = cli<ProjectBoard>('projects:board', target.id).sections
+  const sourceNeighbor = cli<BoardTask>('tasks:create', source.id, sourceTodo.id, 'Задача разработки')
+  const task = cli<BoardTask>('tasks:create', source.id, sourceTodo.id, 'Общая задача MVP')
+  const targetNeighbor = memberCli<BoardTask>('tasks:create', target.id, targetDoing.id, 'Задача проверки')
+  cli<BoardTask>('tasks:place', source.id, task.id, target.id, targetTodo.id)
+  const reviewer = cli<TaskFieldDefinition>('projects:field-create', source.id, 'text', 'Проверяющий')
+  cli('tasks:field-set', task.id, reviewer.key, 'Анна Волкова')
+  memberCli('tasks:field-set', task.id, 'deadline', '2028-02-29')
+  const fieldsBefore = cli<TaskField[]>('tasks:fields', task.id)
+  expect(fieldsBefore.map(field => field.value)).toEqual(['2028-02-29', 'Анна Волкова'])
+
+  await page.getByRole('link', { name: 'Открыть доску' }).click()
+  const card = page.getByRole('article').filter({ has: page.getByText('ID ' + task.id, { exact: true }) })
+  const editor = await openTaskEditor(page, card)
+  const name = 'Общая задача MVP — уточнена'
+  const description = 'Обновлено на доске проверки'
+  await editor.getByLabel('Название задачи').fill(name)
+  await editor.getByLabel('Описание задачи').fill(description)
+  await editor.getByRole('button', { name: 'Сохранить задачу' }).click()
+  await expect(card.getByRole('heading', { name, exact: true })).toBeVisible()
+
+  await selectCardAction(card, 'Переместить')
+  const move = page.getByRole('form', { name: 'Перемещение задачи' })
+  await move.getByLabel('Колонка').selectOption(String(targetDoing.id))
+  await move.getByLabel('Позиция').selectOption(String(targetNeighbor.id))
+  await move.getByRole('button', { name: 'Переместить', exact: true }).click()
+  const titles = (view: Page, section: string) => view.getByRole('region', { name: section, exact: true })
+    .getByRole('heading', { level: 4 })
+  await expect(titles(page, targetDoing.name)).toHaveText([name, targetNeighbor.name])
+
+  const sourceBefore = cli<ProjectBoard>('projects:board', source.id)
+  const targetBefore = memberCli<ProjectBoard>('projects:board', target.id)
+  expect(sourceBefore.sections[0].tasks).toEqual([sourceNeighbor, { ...task, name, description }])
+  expect(targetBefore.sections[0].tasks).toEqual([])
+  expect(targetBefore.sections[1].tasks).toEqual([
+    { ...task, name, description, sectionId: targetDoing.id, position: 0 },
+    { ...targetNeighbor, position: 1 },
+  ])
+  const sourceMembers = cli<ProjectMember[]>('projects:members:list', source.id)
+  const targetMembers = memberCli<ProjectMember[]>('projects:members:list', target.id)
+  expect(sourceMembers).toContainEqual({ ...member, role: 'member' })
+  expect(targetMembers).toContainEqual({ ...owner, role: 'member' })
+
+  const restartedUrl = await test.step('пересоздаёт контейнеры Compose с сохранением тома', () => {
+    standCompose('down')
+    standCompose('up', '--detach', '--wait', '--wait-timeout', '90', '--no-build')
+    return new URL('http://' + standCompose('port', 'frontend', '80'))
+  })
+
+  const restartedApiUrl = new URL('api', restartedUrl).href
+  const ownerAfter = cliClient(process.env.STASIS_E2E_TOKEN, restartedApiUrl)
+  const memberAfter = cliClient(memberToken, restartedApiUrl)
+  expect(ownerAfter('whoami')).toEqual(owner)
+  expect(memberAfter('whoami')).toEqual(member)
+  expect(ownerAfter('projects:show', source.id)).toEqual(source)
+  expect(memberAfter('projects:show', target.id)).toEqual(target)
+  expect(ownerAfter('projects:members:list', source.id)).toEqual(sourceMembers)
+  expect(memberAfter('projects:members:list', target.id)).toEqual(targetMembers)
+  expect(ownerAfter('projects:board', source.id)).toEqual(sourceBefore)
+  expect(memberAfter('projects:board', target.id)).toEqual(targetBefore)
+  expect(ownerAfter('tasks:fields', task.id)).toEqual(fieldsBefore)
+  expect(memberAfter('tasks:fields', task.id)).toEqual(fieldsBefore)
+
+  const reopened = await browser.newPage({ baseURL: restartedUrl.href })
+  try {
+    await signIn(reopened, ownerLogin, boardPath(source))
+    await expect(titles(reopened, sourceTodo.name)).toHaveText([sourceNeighbor.name, name])
+    await expect(reopened.getByText(description, { exact: true })).toBeVisible()
+    await reopened.goto(boardPath(target))
+    await expect(titles(reopened, targetDoing.name)).toHaveText([name, targetNeighbor.name])
+    await expect(reopened.getByText(description, { exact: true })).toBeVisible()
+  } finally {
+    await reopened.close()
   }
 })

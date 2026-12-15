@@ -6,7 +6,7 @@ export type ProjectMember = { id: number; login: string; role: 'owner' | 'member
 export type TaskFieldType = 'text' | 'date'
 export type TaskFieldDefinition = { key: string; name: string; type: TaskFieldType }
 export type TaskField = TaskFieldDefinition & { value: string | null }
-export type BoardTask = ProjectFields & { id: number; sectionId: number; position: number; key?: string; fields?: TaskField[] }
+export type BoardTask = ProjectFields & { id: number; sectionId: number; position: number; key?: string; fields?: TaskField[]; subtaskCount?: number; parent?: TaskReference }
 export type TaskPlacement = {
   projectId: number
   projectName: string
@@ -15,7 +15,16 @@ export type TaskPlacement = {
   position: number
   key?: string
 }
-export type TaskDetails = Pick<BoardTask, 'id' | 'name' | 'description'> & { placements: TaskPlacement[]; archivedAt?: string; deleteConfirmation?: string }
+export type TaskReference = { id: number; name: string; placements: TaskPlacement[]; archivedAt?: string }
+export type TaskDetails = TaskReference & {
+  description: string
+  deleteConfirmation?: string
+  deleteSubtasks?: Pick<TaskReference, 'id' | 'name'>[]
+  parent?: TaskReference
+  subtasks?: TaskReference[]
+}
+export type SubtaskCandidate = { id: number; name: string; placement: TaskPlacement }
+export type SubtaskTarget = Pick<TaskPlacement, 'projectId' | 'sectionId'>
 export type ArchivedTask = { id: number; name: string; key?: string; sectionName: string; archivedAt: string }
 export type TaskArchiveAction = 'archive' | 'archive-last' | 'unplace'
 export type TaskComment = {
@@ -35,7 +44,8 @@ export type TaskHistoryValues = {
   field?: TaskField
 }
 export type TaskHistoryEvent = {
-  operation: 'created' | 'updated' | 'moved' | 'placement_added' | 'placement_removed' | 'archived' | 'restored'
+  operation: 'created' | 'updated' | 'moved' | 'placement_added' | 'placement_removed' | 'archived' | 'restored' | 'subtask_created' | 'subtask_linked' | 'subtask_unlinked'
+  relatedTask?: Pick<TaskReference, 'id' | 'name'>
   author: { id: number; login: string | null }
   createdAt: string
   project: { id: number; name: string } | null
@@ -179,6 +189,31 @@ export function getTaskById(taskId: string, signal: AbortSignal): Promise<TaskDe
   return fetch('/api/tasks/' + taskId, { cache: 'no-store', signal }).then(json<TaskDetails>)
 }
 
+export function createSubtask(taskId: number, fields: ProjectFields, accountId: number): Promise<{ id: number }> {
+  return writeProject('/api/tasks/' + taskId + '/subtasks', 'POST', fields, accountId)
+}
+
+export function findSubtaskCandidates(taskId: number, query: string, signal: AbortSignal): Promise<SubtaskCandidate[]> {
+  return fetch('/api/tasks/' + taskId + '/subtask-candidates?query=' + encodeURIComponent(query), { signal })
+    .then(json<SubtaskCandidate[]>)
+}
+
+export function linkSubtask(parentId: number, childId: number, accountId: number): Promise<{ id: number }> {
+  return writeProject('/api/tasks/' + parentId + '/subtasks/' + childId, 'PUT', undefined, accountId)
+}
+
+export function detachSubtask(parentId: number, childId: number, accountId: number, target?: SubtaskTarget): Promise<{ id: number }> {
+  return writeProject('/api/tasks/' + parentId + '/subtasks/' + childId, 'DELETE', target, accountId)
+}
+
+export function placeSubtask(taskId: number, target: SubtaskTarget, accountId: number): Promise<{ id: number }> {
+  return writeProject('/api/tasks/' + taskId + '/placements', 'POST', target, accountId)
+}
+
+export function editTaskById(taskId: number, fields: Partial<ProjectFields>, accountId: number): Promise<ProjectFields> {
+  return writeProject('/api/tasks/' + taskId, 'PATCH', fields, accountId)
+}
+
 export function getArchivedTasks(projectId: string, signal: AbortSignal): Promise<{ projectName: string; tasks: ArchivedTask[] }> {
   return fetch(collection + '/' + projectId + '/archived-tasks', { cache: 'no-store', signal })
     .then(json<{ projectName: string; tasks: ArchivedTask[] }>)
@@ -230,7 +265,7 @@ export function moveTask(projectId: string, taskId: number, sectionId: number, b
   return writeProject(collection + '/' + projectId + '/tasks/' + taskId + '/placement', 'PATCH', { sectionId, beforeTaskId })
 }
 
-async function writeProject<T>(path: string, method: 'POST' | 'PATCH' | 'DELETE', data?: object, accountId?: number): Promise<T> {
+async function writeProject<T>(path: string, method: 'POST' | 'PATCH' | 'PUT' | 'DELETE', data?: object, accountId?: number): Promise<T> {
   const tokens = await json<{ projects: string }>(await fetch('/api/auth/csrf'))
   const headers: Record<string, string> = { 'X-CSRF-Token': tokens.projects }
   if (accountId !== undefined) headers['X-Stasis-Account-Id'] = String(accountId)

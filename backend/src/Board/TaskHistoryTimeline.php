@@ -54,7 +54,9 @@ final class TaskHistoryTimeline
             'project' => $project,
             'oldValues' => $this->values($row['old_values'], $row['old_section_name'], null !== $project),
             'newValues' => $this->values($row['new_values'], $row['new_section_name'], null !== $project),
-        ];
+        ] + (null === $row['related_task_id'] ? [] : ['relatedTask' => [
+            'id' => (int) $row['related_task_id'], 'name' => $row['related_task_name'],
+        ]]);
     }
 
     private function values(?string $json, ?string $sectionName, bool $hasProject): ?array

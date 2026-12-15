@@ -1,11 +1,12 @@
 <script setup lang="ts">
 import { computed } from 'vue'
 import TaskActionMenu, { type TaskMenuAction } from './TaskActionMenu.vue'
+import TaskRelationshipBadge from './TaskRelationshipBadge.vue'
 import TaskFieldPreview from './TaskFieldPreview.vue'
 import type { BoardSection, BoardTask } from './projectApi'
 import { fieldDisplayValue, orderedFilledFields } from './taskFieldDisplay'
 
-const props = defineProps<{ sections: BoardSection[]; selectedId?: number; disabled: boolean; fieldKeys?: readonly string[]; taskOrder?: number[] }>()
+const props = defineProps<{ sections: BoardSection[]; projectId?: number; selectedId?: number; disabled: boolean; fieldKeys?: readonly string[]; taskOrder?: number[] }>()
 const emit = defineEmits<{ open: [taskId: number]; action: [action: TaskMenuAction, taskId: number] }>()
 
 const rows = computed(() => {
@@ -48,6 +49,7 @@ function deadlineValue(task: BoardTask) {
             :aria-expanded="task.id === selectedId" :aria-controls="task.id === selectedId ? 'task-panel' : undefined">
             {{ task.name }}
           </button>
+          <TaskRelationshipBadge class="list-relationship" :task="task" :project-id="projectId" />
           <TaskFieldPreview :fields="fields" class="task-list-fields" />
         </div>
         <div v-if="fieldKeys === undefined" class="task-list-deadline" role="cell">
@@ -68,6 +70,7 @@ function deadlineValue(task: BoardTask) {
 </template>
 
 <style scoped>
+.list-relationship { display: flex; margin: .2rem 0; }
 .task-list {
   --list-columns: 5rem minmax(0, 1fr) 6.4rem clamp(6rem, 12vw, 11rem) 2.25rem;
 }

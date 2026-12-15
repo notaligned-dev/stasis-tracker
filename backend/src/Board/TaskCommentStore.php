@@ -32,23 +32,30 @@ final class TaskCommentStore
 
     public function create(int $taskId, int $accountId, string $text, TaskCommentSource $source): ?array
     {
-        $row = $this->connection->fetchAssociative(TaskVisibility::EDITABLE.<<<'SQL'
-            ,
-            inserted AS (
-                INSERT INTO task_comment (task_id, author_id, text, source)
-                SELECT id, :author_id, :text, :source FROM editable_task
-                RETURNING id, author_id, created_at, text, source
-            )
-            SELECT inserted.*, account.login
-            FROM inserted
-            JOIN app_user account ON account.id = inserted.author_id
-            SQL, TaskVisibility::parameters($taskId, $accountId) + [
-            'author_id' => $accountId,
-            'text' => $text,
-            'source' => $source->value,
-        ]);
+        return $this->connection->transactional(function () use ($taskId, $accountId, $text, $source): ?array {
+            if (!TaskVisibility::lockVisibleTaskForWrite($this->connection, $taskId, $accountId)) {
+                return null;
+            }
 
-        return false === $row ? null : $this->commentData($row);
+            // The first placement can remove inherited access while this writer waits for the task lock.
+            $row = $this->connection->fetchAssociative(TaskVisibility::EDITABLE.<<<'SQL'
+                ,
+                inserted AS (
+                    INSERT INTO task_comment (task_id, author_id, text, source)
+                    SELECT id, :author_id, :text, :source FROM editable_task
+                    RETURNING id, author_id, created_at, text, source
+                )
+                SELECT inserted.*, account.login
+                FROM inserted
+                JOIN app_user account ON account.id = inserted.author_id
+                SQL, TaskVisibility::parameters($taskId, $accountId) + [
+                'author_id' => $accountId,
+                'text' => $text,
+                'source' => $source->value,
+            ]);
+
+            return false === $row ? null : $this->commentData($row);
+        });
     }
 
     private function commentData(array $row): array

@@ -48,6 +48,16 @@ final class TaskDeleteCommand extends Command
             if (!is_int($task->id ?? null) || $task->id < 1 || !is_string($task->name ?? null)) {
                 throw new RuntimeException('API вернул JSON в неожиданном формате.');
             }
+            foreach ($task->deleteSubtasks ?? [] as $child) {
+                if (!is_int($child->id ?? null) || $child->id < 1 || !is_string($child->name ?? null)) {
+                    throw new RuntimeException('API вернул JSON в неожиданном формате.');
+                }
+                $name = preg_replace('/[\p{Cc}\p{Cf}]/u', ' ', $child->name);
+                $error->writeln('Будет удалена внутренняя подзадача «'.$name.'» (ID '.$child->id.').', OutputInterface::OUTPUT_RAW);
+            }
+            if (!empty($task->deleteSubtasks)) {
+                $error->writeln('Чтобы сохранить подзадачу, восстановите родителя и добавьте подзадачу на доску.');
+            }
             if (!$yes) {
                 $name = preg_replace('/[\p{Cc}\p{Cf}]/u', ' ', $task->name);
                 $error->writeln('Задача «'.$name.'» (ID '.$task->id.').', OutputInterface::OUTPUT_RAW);

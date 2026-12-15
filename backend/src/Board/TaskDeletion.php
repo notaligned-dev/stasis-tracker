@@ -13,15 +13,19 @@ final class TaskDeletion
         private Connection $connection,
         private TaskArchiveStore $store,
         private TaskLookup $lookup,
+        private TaskSubtaskStore $subtasks,
     ) {
     }
 
     public function delete(int $taskId, User $user, string $confirmation): array|string
     {
         return $this->connection->transactional(function () use ($taskId, $user, $confirmation): array|string {
+            $this->subtasks->lockStructure();
             if (!$this->store->lockForDeletion($taskId, $user->getId())) {
                 return 'task_not_found';
             }
+            $children = array_map('intval', array_column($this->subtasks->internalChildren($taskId), 'id'));
+            $this->subtasks->lockTasks($children);
             // Same lock order as placement and archive writes: task, then projects by ID.
             $this->store->lockPlacementBoards($taskId);
             $task = $this->lookup->find($user, (string) $taskId);
@@ -31,7 +35,9 @@ final class TaskDeletion
             if (!isset($task['deleteConfirmation']) || !hash_equals($task['deleteConfirmation'], $confirmation)) {
                 return 'task_action_unavailable';
             }
-            $this->store->deletePermanently($taskId);
+            foreach ([...$children, $taskId] as $id) {
+                $this->store->deletePermanently($id);
+            }
 
             return ['id' => $taskId];
         });

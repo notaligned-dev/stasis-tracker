@@ -70,6 +70,9 @@ function sameColumn(event: TaskHistoryEvent): boolean {
 
 function title(event: TaskHistoryEvent): string {
   switch (event.operation) {
+    case 'subtask_created': return 'Создание подзадачи'
+    case 'subtask_linked': return 'Добавлена подзадача'
+    case 'subtask_unlinked': return 'Подзадача отсоединена'
     case 'created': return 'Создание задачи'
     case 'moved': return sameColumn(event) ? 'Изменение порядка в колонке' : 'Перемещение задачи'
     case 'placement_added': return 'Добавление размещения'
@@ -116,6 +119,7 @@ onBeforeUnmount(() => request?.abort())
       <ol ref="list" aria-label="Лента истории" tabindex="-1">
         <li v-for="(event, index) in events" :key="index" class="history-event" tabindex="-1">
           <h3>{{ title(event) }}</h3>
+          <a v-if="event.relatedTask" :href="'/tasks/' + event.relatedTask.id">ID {{ event.relatedTask.id }} · {{ event.relatedTask.name }}</a>
           <div class="history-meta">
             <span>{{ event.author.login ?? 'Пользователь #' + event.author.id }}</span>
             <span aria-hidden="true">·</span>

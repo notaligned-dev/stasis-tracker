@@ -18,6 +18,7 @@ final class TaskHistory
         ?int $projectId,
         ?array $oldValues,
         ?array $newValues,
+        ?int $relatedTaskId = null,
     ): void {
         $this->connection->insert('task_history', [
             'task_id' => $taskId,
@@ -26,6 +27,7 @@ final class TaskHistory
             'project_id' => $projectId,
             'old_values' => $oldValues,
             'new_values' => $newValues,
+            'related_task_id' => $relatedTaskId,
         ], ['old_values' => Types::JSON, 'new_values' => Types::JSON]);
     }
 }
