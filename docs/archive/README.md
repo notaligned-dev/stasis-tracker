@@ -13,3 +13,11 @@
 | Первоначальный план и последующие этапы | [MVP](development-plan.md) · [После MVP](post-mvp-plan.md) |
 | Проверки доски и навигации | [Доска](board-acceptance.md) · [Разделы проектов](project-sections-acceptance.md) · [Сайдбар](project-sidebar-acceptance.md) |
 | Комментарии и история | [Комментарии](task-comments-acceptance.md) · [Запись событий](task-history-acceptance.md) · [Веб-интерфейс и выпуск](task-history-release.md) |
+
+## Ранний макет удаления задач SA-1
+
+Отклонённый вариант предлагал прямое удаление активной задачи с доски или по постоянной ссылке. Редактируемый макет сохранён на странице «№1 — Удаление задач» в [OpenPencil](../design/stasis-tracker.fig). В выпущенной версии удаление доступно владельцу всех проектов архивной задачи. [Актуальные превью SA-1](../design/sa-1-release.md).
+
+- Меню действий — [на доске](../design/sa-1-board-menu.png) и [по постоянной ссылке](../design/sa-1-permalink-menu.png).
+- Снятие размещения — [диалог](../design/sa-1-remove-placement.png), [результат](../design/sa-1-placement-removed.png), [отказ](../design/sa-1-remove-denied.png), [последняя доска](../design/sa-1-last-placement.png) и [отмена](../design/sa-1-cancelled.png).
+- Удаление — [подтверждение](../design/sa-1-delete-confirm.png), [результат](../design/sa-1-deleted.png), [отказ](../design/sa-1-delete-denied.png), [старая постоянная ссылка](../design/sa-1-permalink-deleted.png) и [состояния на 390 px](../design/sa-1-mobile-390.png).
