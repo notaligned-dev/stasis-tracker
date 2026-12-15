@@ -2426,3 +2426,160 @@ test('два пользователя видят общую задачу и по
     await reopened.close()
   }
 })
+
+test('SA-1: удаление архивной задачи, права, отмена и устаревшее подтверждение', async ({ browser, page }, testInfo) => {
+  test.setTimeout(120_000)
+  if (new URL(apiUrl).port === '8080') throw new Error('SA-1 requires an isolated E2E instance.')
+  await page.setViewportSize({ width: 1440, height: 900 })
+  await page.emulateMedia({ colorScheme: 'dark' })
+  const memberCli = cliClient(process.env.STASIS_E2E_MEMBER_TOKEN)
+  const partialCli = cliClient(process.env.STASIS_E2E_OUTSIDER_TOKEN)
+  const source = cli<Project>('projects:create', 'Сайт студии SA-1', '--code=DARC')
+  const target = cli<Project>('projects:create', 'Демоверсия SA-1')
+  const foreign = partialCli<Project>('projects:create', 'Закрытый проект SA-1')
+  const [column] = cli<ProjectBoard>('projects:board', source.id).sections
+  const [, targetColumn] = cli<ProjectBoard>('projects:board', target.id).sections
+  const [otherColumn] = partialCli<ProjectBoard>('projects:board', foreign.id).sections
+  cli('projects:members:add', source.id, 'board-member')
+  cli('projects:members:add', target.id, 'board-member')
+  partialCli('projects:members:add', foreign.id, 'board-owner')
+  const archive = '/projects/' + source.id + '/archive'
+
+  const field = cli<TaskFieldDefinition>('projects:field-create', source.id, 'text', 'Проверяющий')
+  const before = cli<BoardTask>('tasks:create', source.id, column.id, 'Первая сохранённая задача SA-1')
+  const shared = cli<BoardTask>('tasks:create', source.id, column.id, 'Проверить сборку на чистом профиле')
+  const after = cli<BoardTask>('tasks:create', source.id, column.id, 'Вторая сохранённая задача SA-1')
+  const stale = cli<BoardTask>('tasks:create', source.id, column.id, 'Устаревшее подтверждение SA-1')
+  const mixed = cli<BoardTask>('tasks:create', source.id, column.id, 'Задача проектов разных владельцев SA-1')
+  for (const task of [shared, stale]) cli('tasks:place', source.id, task.id, target.id, targetColumn.id)
+  cli('tasks:place', source.id, mixed.id, foreign.id, otherColumn.id)
+  cli('tasks:field-set', shared.id, field.key, 'Илья Серов')
+  cli('tasks:field-set', before.id, field.key, 'Сохранённое значение')
+  cli('tasks:comment', shared.id, 'Обсуждение, которое будет удалено')
+  for (const task of [shared, stale, mixed]) cli('tasks:archive', task.id)
+
+  const boardBefore = cli<ProjectBoard>('projects:board', source.id)
+  expect(boardBefore.sections[0].tasks.map(task => task.id)).toEqual([before.id, after.id])
+  const subject = 'DARC-' + shared.id
+  const withoutConsent = spawnSync('php', [stasis, 'tasks:delete', subject, '--no-interaction'], {
+    env: { ...process.env, STASIS_API_URL: apiUrl, STASIS_TOKEN: process.env.STASIS_E2E_TOKEN },
+    encoding: 'utf8',
+    timeout: 15_000,
+  })
+  expect(withoutConsent.status).toBe(2)
+  expect(withoutConsent.stderr).toContain('--yes')
+  const canceledCli = spawnSync('php', [stasis, 'tasks:delete', subject, '--json'], {
+    env: { ...process.env, STASIS_API_URL: apiUrl, STASIS_TOKEN: process.env.STASIS_E2E_TOKEN },
+    encoding: 'utf8',
+    input: '\n',
+    timeout: 15_000,
+  })
+  expect(canceledCli.status).toBe(1)
+  expect(canceledCli.stdout).toBe('')
+  expect(canceledCli.stderr).toContain('Удаление отменено.')
+  expect(cli<TaskDetails>('tasks:show', subject).archivedAt).toBeDefined()
+
+  const mobile = await browser.newContext({ baseURL: process.env.STASIS_E2E_URL, viewport: { width: 390, height: 844 }, colorScheme: 'dark' })
+  const member = await browser.newContext({ baseURL: process.env.STASIS_E2E_URL })
+  const partial = await browser.newContext({ baseURL: process.env.STASIS_E2E_URL })
+  const trigger = (target: Page) => target.getByRole('button', { name: /Действия задачи/ })
+  const dialog = (target: Page) => target.getByRole('dialog', { name: 'Удалить задачу навсегда?' })
+
+  try {
+    const phone = await mobile.newPage()
+    await signIn(phone, 'board-owner', archive)
+    await phone.getByRole('link', { name: new RegExp(shared.name) }).click()
+    await expect(phone.getByRole('button', { name: 'Восстановить' })).toBeVisible()
+    await trigger(phone).focus()
+    await phone.keyboard.press('ArrowDown')
+    const action = phone.getByRole('menuitem', { name: 'Удалить навсегда…' })
+    await expect(action).toBeFocused()
+    const menuBox = await action.boundingBox()
+    expect(menuBox).not.toBeNull()
+    expect(menuBox!.x).toBeGreaterThanOrEqual(0)
+    expect(menuBox!.x + menuBox!.width).toBeLessThanOrEqual(390)
+    await phone.keyboard.press('Enter')
+    const confirm = dialog(phone)
+    await expect(confirm.getByText('Восстановить её будет нельзя.', { exact: false })).toBeVisible()
+    await expect(confirm.getByText(target.name, { exact: true })).toBeVisible()
+    await expect(confirm.getByRole('button', { name: 'Отмена' })).toBeFocused()
+    const bounds = await confirm.boundingBox()
+    expect(bounds).not.toBeNull()
+    expect(bounds!.x).toBeGreaterThanOrEqual(0)
+    expect(bounds!.x + bounds!.width).toBeLessThanOrEqual(390)
+    await phone.screenshot({ path: testInfo.outputPath('sa-1-confirm-390.png') })
+    await phone.keyboard.press('Escape')
+    await expect(confirm).toHaveCount(0)
+    await expect(trigger(phone)).toBeFocused()
+    expect(cli<TaskDetails>('tasks:show', shared.id).archivedAt).toBeDefined()
+    expect(cli<TaskField[]>('tasks:fields', shared.id).some(value => value.key === field.key && value.value === 'Илья Серов')).toBe(true)
+    const comments = await phone.request.get('/api/tasks/' + shared.id + '/comments')
+    expect(await comments.json()).toEqual([expect.objectContaining({ text: 'Обсуждение, которое будет удалено' })])
+
+    await phone.goto('/tasks/' + shared.id)
+    await expect(phone.getByRole('link', { name: '‹ Архив задач' })).toHaveAttribute('href', archive)
+    await trigger(phone).click()
+    await action.click()
+    await confirm.getByRole('button', { name: 'Удалить навсегда', exact: true }).click()
+    await expect(phone).toHaveURL(new RegExp(archive + '$'))
+    await expect(phone.getByRole('status')).toHaveText('Задача удалена навсегда.')
+    await expect(phone.getByRole('link', { name: new RegExp(shared.name) })).toHaveCount(0)
+    await phone.screenshot({ path: testInfo.outputPath('sa-1-success-390.png') })
+    await phone.goto('/tasks/' + shared.id)
+    await expect(phone.getByRole('alert')).toHaveText('Задача недоступна.')
+    expect((await phone.request.get('/api/tasks/' + subject)).status()).toBe(404)
+    for (const project of [source, target]) {
+      const tasks = cli<{ tasks: ArchivedTask[] }>('projects:archived-tasks', project.id).tasks
+      expect(tasks.map(task => task.id)).not.toContain(shared.id)
+      expect(cli<ProjectBoard>('projects:board', project.id, '--query=' + shared.name).taskOrder).toEqual([])
+    }
+    expect(cli<ProjectBoard>('projects:board', source.id)).toEqual(boardBefore)
+
+    await signIn(page, 'board-owner', archive + '/' + stale.id)
+    await trigger(page).click()
+    await page.getByRole('menuitem', { name: 'Удалить навсегда…' }).click()
+    await expect(dialog(page).getByRole('button', { name: 'Удалить навсегда', exact: true })).toBeEnabled()
+    await page.screenshot({ path: testInfo.outputPath('sa-1-confirm-desktop.png') })
+    const participant = await member.newPage()
+    await signIn(participant, 'board-member', archive + '/' + stale.id)
+    await expect(participant.getByRole('button', { name: 'Восстановить' })).toBeVisible()
+    await expect(trigger(participant)).toHaveCount(0)
+    memberCli('tasks:restore', stale.id)
+    memberCli('tasks:archive', stale.id)
+    await dialog(page).getByRole('button', { name: 'Удалить навсегда', exact: true }).click()
+    const denial = page.getByRole('dialog', { name: 'Действие недоступно' })
+    await expect(denial.getByRole('alert')).toContainText('Не удалось удалить задачу.')
+    await expect(denial.getByRole('button', { name: 'Обновить карточку' })).toBeFocused()
+    await expect(page.getByText(target.name, { exact: true })).toHaveCount(0)
+    await page.screenshot({ path: testInfo.outputPath('sa-1-denied-desktop.png') })
+    await denial.getByRole('button', { name: 'Обновить карточку' }).click()
+    await expect(page.getByRole('heading', { name: stale.name })).toBeVisible()
+    await expect(trigger(page)).toBeVisible()
+
+    await page.goto(archive + '/' + mixed.id)
+    const placements = (target: Page) => target.getByRole('region', { name: 'Размещение при архивации' })
+    await expect(placements(page).getByText(foreign.name, { exact: true })).toBeVisible()
+    await expect(trigger(page)).toHaveCount(0)
+    const guest = await partial.newPage()
+    await signIn(guest, 'board-outsider', '/tasks/' + mixed.id)
+    await expect(placements(guest).getByText(foreign.name, { exact: true })).toBeVisible()
+    await expect(guest.getByText(source.name, { exact: true })).toHaveCount(0)
+    await expect(trigger(guest)).toHaveCount(0)
+    await guest.screenshot({ path: testInfo.outputPath('sa-1-partial-desktop.png') })
+
+    const cliResult = cli<{ id: number }>('tasks:delete', 'DARC-' + stale.id, '--yes')
+    expect(cliResult).toEqual({ id: stale.id })
+    expect((await page.request.get('/api/tasks/' + stale.id)).status()).toBe(404)
+    expect((await page.request.get('/api/tasks/DARC-' + stale.id)).status()).toBe(404)
+    const missingCli = spawnSync('php', [stasis, 'tasks:show', String(stale.id), '--no-interaction'], {
+      env: { ...process.env, STASIS_API_URL: apiUrl, STASIS_TOKEN: process.env.STASIS_E2E_TOKEN },
+      encoding: 'utf8',
+      timeout: 15_000,
+    })
+    expect(missingCli.status).toBe(1)
+    expect(missingCli.stderr).toContain('404')
+    expect(missingCli.stdout).toBe('')
+  } finally {
+    await Promise.all([mobile.close(), member.close(), partial.close()])
+  }
+})

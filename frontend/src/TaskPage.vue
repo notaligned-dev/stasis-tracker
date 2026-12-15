@@ -1,7 +1,9 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, useTemplateRef } from 'vue'
 import { getTaskById, ProjectRequestError, restoreTask, type TaskDetails, type TaskField } from './projectApi'
+import TaskActionMenu from './TaskActionMenu.vue'
 import TaskCopyActions from './TaskCopyActions.vue'
+import TaskDeleteDialog from './TaskDeleteDialog.vue'
 import TaskDiscussionTabs from './TaskDiscussionTabs.vue'
 import TaskFieldValues from './TaskFieldValues.vue'
 import { useTaskFieldWrites } from './taskFieldWrites'
@@ -13,6 +15,9 @@ const loading = ref(true)
 const missing = ref(false)
 const restoring = ref(false)
 const restoreError = ref('')
+const deleteDialog = ref<{ taskId: number; projectId: number }>()
+const deleteMenu = useTemplateRef('deleteMenu')
+const article = useTemplateRef('article')
 const origin = computed(() => task.value?.placements.find(placement => String(placement.projectId) === props.archiveProjectId)
   ?? task.value?.placements[0])
 const historyRevision = ref(0)
@@ -72,6 +77,38 @@ async function restore() {
   }
 }
 
+function openDelete() {
+  if (task.value?.deleteConfirmation && origin.value && !restoring.value) {
+    deleteDialog.value = { taskId: task.value.id, projectId: origin.value.projectId }
+  }
+}
+
+async function cancelDelete() {
+  deleteDialog.value = undefined
+  await nextTick()
+  deleteMenu.value?.focusTrigger()
+}
+
+function invalidateTask() {
+  task.value = null
+  taskFields.value = undefined
+  restoreError.value = ''
+}
+
+async function refreshAfterDeleteFailure() {
+  deleteDialog.value = undefined
+  await loadTask()
+  await nextTick()
+  article.value?.focus()
+}
+
+function returnAfterDelete() {
+  if (!deleteDialog.value) return
+  const { projectId } = deleteDialog.value
+  invalidateTask()
+  window.location.replace('/projects/' + projectId + '/archive?deleted=1')
+}
+
 onMounted(() => loadTask())
 onBeforeUnmount(() => controller.abort())
 </script>
@@ -79,7 +116,8 @@ onBeforeUnmount(() => controller.abort())
 <template>
   <div class="task-page-shell" :class="{ 'archive-task-shell': task?.archivedAt }">
   <a v-if="task?.archivedAt && origin" class="back-link archive-back" :href="'/projects/' + origin.projectId + '/archive'">‹ Архив задач</a>
-  <article class="surface task-page" :class="{ 'archive-task-page': task?.archivedAt }">
+  <article v-if="task || !deleteDialog" ref="article" class="surface task-page" tabindex="-1"
+    :class="{ 'archive-task-page': task?.archivedAt, 'with-delete-menu': task?.deleteConfirmation }">
     <p v-if="loading" class="task-state" role="status">Загружаем задачу…</p>
     <template v-else-if="task">
       <header>
@@ -112,6 +150,8 @@ onBeforeUnmount(() => controller.abort())
         <button class="button button-primary" type="button" :disabled="restoring" @click="restore">
           {{ restoring ? 'Восстанавливаем…' : 'Восстановить' }}
         </button>
+        <TaskActionMenu v-if="task.deleteConfirmation" ref="deleteMenu" :task-id="task.id" :task-name="task.name"
+          :disabled="restoring" id-prefix="archive-task" archived @delete="openDelete" />
       </div>
     </template>
     <p v-else-if="missing" class="message task-state" role="alert">Задача недоступна.</p>
@@ -120,6 +160,9 @@ onBeforeUnmount(() => controller.abort())
       <button class="button" type="button" @click="loadTask()">Повторить</button>
     </template>
   </article>
+  <TaskDeleteDialog v-if="deleteDialog" :task-id="deleteDialog.taskId" :project-id="deleteDialog.projectId"
+    :account-id="accountId" @cancel="cancelDelete" @invalidated="invalidateTask" @refresh="refreshAfterDeleteFailure"
+    @complete="returnAfterDelete" @unauthenticated="emit('unauthenticated')" @session-changed="emit('session-changed')" />
   </div>
 </template>
 
@@ -182,15 +225,17 @@ onBeforeUnmount(() => controller.abort())
 .archive-placements li { display: grid; gap: .2rem; padding: .65rem .75rem; border: 1px solid var(--color-border);
   border-radius: .5rem; background: var(--color-column); font-size: .9rem; }
 .archive-placements li span { color: var(--color-muted); }
+.archive-restore { display: flex; align-items: center; gap: .5rem; }
 .archive-restore .button { min-height: 2.75rem; }
 @media (min-width: 46.01rem) {
   .archive-task-page header { padding-inline-end: 10rem; }
+  .archive-task-page.with-delete-menu header { padding-inline-end: 12rem; }
   .archive-restore { position: absolute; inset: clamp(1.25rem, 3vw, 2rem) clamp(1.25rem, 3vw, 2rem) auto auto; }
 }
 @media (max-width: 46rem) {
   .archive-restore { position: sticky; bottom: 0; margin-top: 1rem; padding-block: .7rem; background: var(--color-surface);
     border-top: 1px solid var(--color-border); }
-  .archive-restore .button { width: 100%; }
+  .archive-restore .button { flex: 1; }
 }
 
 @media (max-width: 50rem) {

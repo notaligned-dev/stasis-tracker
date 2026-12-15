@@ -45,11 +45,31 @@ final class TaskLookup
             $placements[] = $placement;
         }
 
-        return $matches ? [
+        if (!$matches) {
+            return null;
+        }
+        $task = [
             'id' => $taskId,
             'name' => $rows[0]['name'],
             'description' => $rows[0]['description'],
             'placements' => $placements,
-        ] + (null === $rows[0]['archived_at'] ? [] : ['archivedAt' => TaskArchiveStore::archiveDate($rows[0]['archived_at'])]) : null;
+        ];
+        if (null !== $rows[0]['archived_at']) {
+            $task['archivedAt'] = TaskArchiveStore::archiveDate($rows[0]['archived_at']);
+        }
+        if (null !== $rows[0]['deletion_archive_event']) {
+            // The archive event changes even when restoration and re-archiving have the same timestamp.
+            $task['deleteConfirmation'] = hash('sha256', json_encode([
+                $user->getId(),
+                $taskId,
+                $task['archivedAt'],
+                (string) $rows[0]['deletion_archive_event'],
+                array_map(static fn (array $placement): array => [
+                    $placement['projectId'], $placement['sectionId'], $placement['position'],
+                ], $placements),
+            ], JSON_THROW_ON_ERROR));
+        }
+
+        return $task;
     }
 }

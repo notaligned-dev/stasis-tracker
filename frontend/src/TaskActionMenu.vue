@@ -3,10 +3,10 @@ import { nextTick, onUnmounted, ref } from 'vue'
 
 export type TaskMenuAction = 'move-task' | 'place-task' | 'remove-placement' | 'archive-task'
 
-const props = withDefaults(defineProps<{ taskId: number; taskName: string; disabled: boolean; idPrefix?: string }>(), {
+const props = withDefaults(defineProps<{ taskId: number; taskName: string; disabled: boolean; idPrefix?: string; archived?: boolean }>(), {
   idPrefix: 'task',
 })
-const emit = defineEmits<{ select: [action: TaskMenuAction] }>()
+const emit = defineEmits<{ select: [action: TaskMenuAction]; delete: [] }>()
 const actions: { value: TaskMenuAction; label: string; hint?: string }[] = [
   { value: 'move-task', label: 'Переместить' },
   { value: 'place-task', label: 'Добавить в другой проект' },
@@ -97,11 +97,17 @@ function select(action: TaskMenuAction) {
   emit('select', action)
 }
 
+function selectDelete() {
+  close()
+  emit('delete')
+}
+
+defineExpose({ focusTrigger: () => trigger.value?.focus() })
 onUnmounted(removeListeners)
 </script>
 
 <template>
-  <div ref="root" class="task-menu" @focusout="leaveMenu">
+  <div ref="root" class="task-menu" :class="{ 'archive-task-menu': archived }" @focusout="leaveMenu">
     <button :id="idPrefix + '-actions-' + taskId" ref="trigger" class="icon-button" type="button" :disabled="disabled"
       :aria-label="'Действия задачи «' + taskName + '»'" aria-haspopup="menu" :aria-expanded="open"
       :aria-controls="open ? idPrefix + '-menu-' + taskId : undefined"
@@ -114,11 +120,16 @@ onUnmounted(removeListeners)
     </button>
     <div v-if="open" :id="idPrefix + '-menu-' + taskId" ref="menu" class="menu-panel" role="menu"
       :aria-labelledby="idPrefix + '-actions-' + taskId" @keydown="handleMenuKey">
-      <button v-for="action in actions" :key="action.value" type="button" role="menuitem" tabindex="-1" :aria-label="action.label"
-        :aria-describedby="action.hint ? idPrefix + '-hint-' + taskId + '-' + action.value : undefined" @click="select(action.value)">
-        {{ action.label }}{{ action.hint ? '…' : '' }}
-        <small v-if="action.hint" :id="idPrefix + '-hint-' + taskId + '-' + action.value">{{ action.hint }}</small>
+      <button v-if="archived" class="delete-item" type="button" role="menuitem" tabindex="-1" @click="selectDelete">
+        Удалить навсегда…
       </button>
+      <template v-else>
+        <button v-for="action in actions" :key="action.value" type="button" role="menuitem" tabindex="-1" :aria-label="action.label"
+          :aria-describedby="action.hint ? idPrefix + '-hint-' + taskId + '-' + action.value : undefined" @click="select(action.value)">
+          {{ action.label }}{{ action.hint ? '…' : '' }}
+          <small v-if="action.hint" :id="idPrefix + '-hint-' + taskId + '-' + action.value">{{ action.hint }}</small>
+        </button>
+      </template>
     </div>
   </div>
 </template>
@@ -152,6 +163,16 @@ onUnmounted(removeListeners)
 .menu-panel button:is(:hover, :focus-visible) {
   background: var(--color-hover);
 }
+.archive-task-menu > .icon-button {
+  width: 2.75rem;
+  min-height: 2.75rem;
+  border-color: var(--color-border);
+  background: var(--color-surface);
+}
+.archive-task-menu > .icon-button[aria-expanded='true'] { background: var(--color-selected); }
+.archive-task-menu .menu-panel { width: min(11.75rem, calc(100vw - 1rem)); }
+.menu-panel .delete-item { min-height: 2.75rem; color: var(--color-danger); font-weight: 600; }
+
 .menu-panel small { display: block; margin-top: .25rem; color: var(--color-muted); }
 .menu-panel button:has(small) { border-top: 1px solid var(--color-border); min-height: 3.3rem; }
 </style>

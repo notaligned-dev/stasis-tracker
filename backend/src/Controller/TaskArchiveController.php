@@ -6,6 +6,7 @@ namespace App\Controller;
 
 use App\Board\TaskArchive;
 use App\Board\TaskArchiveStore;
+use App\Board\TaskDeletion;
 use App\Entity\User;
 use App\Project\ProjectWriteGuard;
 use Symfony\Component\HttpFoundation\JsonResponse;
@@ -72,6 +73,26 @@ final class TaskArchiveController
         }
 
         return $this->result($this->archive->change($task, $user->getId(), $archived, $expected));
+    }
+
+    #[Route('/api/tasks/{taskId}', methods: ['DELETE'])]
+    public function delete(#[CurrentUser] ?User $user, string $taskId, Request $request, TaskDeletion $deletion): JsonResponse
+    {
+        if ($denied = $this->guard->denial($user, $request)) {
+            return $denied;
+        }
+        $id = $this->id($taskId);
+        if (null === $id) {
+            return $this->respond('task_not_found', 404);
+        }
+        $body = json_decode($request->getContent());
+        $confirmation = $body->confirmation ?? null;
+        if (!$body instanceof \stdClass || ['confirmation'] !== array_keys(get_object_vars($body))
+            || !is_string($confirmation) || 1 !== preg_match('/\A[0-9a-f]{64}\z/', $confirmation)) {
+            return $this->respond('invalid_task_action', 400);
+        }
+
+        return $this->result($deletion->delete($id, $user, $confirmation));
     }
 
     private function id(string $value): ?int

@@ -675,6 +675,171 @@ final class ProjectTest extends WebTestCase
         self::assertSame('restored', $this->request('GET', $global.'/history', 200, headers: $member)['events'][0]['operation']);
     }
 
+    public function testPermanentDeletionChecksArchiveRevisionOwnershipAndPlacements(): void
+    {
+        [$ownerId, , $ownerToken] = $this->createAccount();
+        [$memberId, $memberLogin, $memberToken] = $this->createAccount();
+        [, , $otherToken] = $this->createAccount();
+        $owner = ['HTTP_AUTHORIZATION' => 'Bearer '.$ownerToken];
+        $member = ['HTTP_AUTHORIZATION' => 'Bearer '.$memberToken];
+        $outsider = ['HTTP_AUTHORIZATION' => 'Bearer '.$otherToken];
+
+        $source = $this->createProjectForBoard($owner);
+        $target = $this->createProjectForBoard($owner);
+        $targetId = (int) basename($target);
+        $this->connection->update('project', ['code' => 'REM'], ['id' => (int) basename($source)]);
+        $firstColumn = $this->request('GET', $source.'/board', 200, headers: $owner)['sections'][0]['id'];
+        $secondColumn = $this->request('GET', $target.'/board', 200, headers: $owner)['sections'][1]['id'];
+        $first = $this->createBoardTask($source, $firstColumn, 'Первая соседняя задача', $owner);
+        $id = $this->createBoardTask($source, $firstColumn, 'Навсегда удаляемая задача', $owner);
+        $last = $this->createBoardTask($source, $firstColumn, 'Последняя соседняя задача', $owner);
+        $task = '/api/tasks/'.$id;
+        $key = '/api/tasks/REM-'.$id;
+        $this->request('POST', $source.'/tasks/'.$id.'/placements', 201, ['targetProjectId' => $targetId, 'sectionId' => $secondColumn], $owner);
+        $this->request('POST', $source.'/members', 200, ['login' => $memberLogin], $owner);
+        $this->request('POST', $target.'/members', 200, ['login' => $memberLogin], $owner);
+        $field = $this->request('POST', $source.'/task-fields', 201, ['name' => 'Проверяющий', 'type' => 'text'], $owner);
+        $this->request('PATCH', $task.'/fields/'.$field['key'], 200, ['value' => 'Удаляемое значение'], $owner);
+        $this->request('PATCH', '/api/tasks/'.$first.'/fields/'.$field['key'], 200, ['value' => 'Сохранённое значение'], $owner);
+        $this->request('POST', $task.'/comments', 201, ['text' => 'Удаляемый комментарий'], $owner);
+        self::assertArrayNotHasKey('deleteConfirmation', $this->request('GET', $key, 200, headers: $owner));
+
+        $this->request('POST', $task.'/archive', 200, headers: $owner);
+        $archived = $this->request('GET', $key, 200, headers: $owner);
+        self::assertArrayHasKey('deleteConfirmation', $archived);
+        $original = ['confirmation' => $archived['deleteConfirmation']];
+        self::assertMatchesRegularExpression('/^[0-9a-f]{64}$/', $original['confirmation']);
+        $denied = ['error' => 'task_action_unavailable'];
+        $missing = ['error' => 'task_not_found'];
+
+        self::assertSame(['error' => 'invalid_task_action'], $this->request('DELETE', $task, 400, headers: $owner));
+        self::assertSame($missing, $this->request('DELETE', $task, 404, $original, $outsider));
+        self::assertArrayNotHasKey('deleteConfirmation', $this->request('GET', $task, 200, headers: $member));
+        self::assertSame($denied, $this->request('DELETE', $task, 409, $original, $member));
+        $this->request('DELETE', $target.'/members/'.$memberId, 200, headers: $owner);
+        $partial = $this->request('GET', $task, 200, headers: $member);
+        self::assertArrayNotHasKey('deleteConfirmation', $partial);
+        self::assertCount(1, $partial['placements']);
+        self::assertSame($denied, $this->request('DELETE', $task, 409, $original, $member));
+
+        // Simulate a change in project ownership while the owner has a confirmation open.
+        $this->connection->update('project', ['owner_id' => $memberId], ['id' => $targetId]);
+        self::assertArrayNotHasKey('deleteConfirmation', $this->request('GET', $task, 200, headers: $owner));
+        self::assertSame($denied, $this->request('DELETE', $task, 409, $original, $owner));
+        $this->connection->update('project', ['owner_id' => $ownerId], ['id' => $targetId]);
+        $this->request('POST', $target.'/members', 200, ['login' => $memberLogin], $owner);
+
+        $position = $this->connection->fetchOne('SELECT position FROM task_placement WHERE task_id = ? AND project_id = ?', [$id, $targetId]);
+        $this->connection->update('task_placement', ['position' => $position + 1], ['task_id' => $id, 'project_id' => $targetId]);
+        self::assertSame($denied, $this->request('DELETE', $task, 409, $original, $owner));
+        $this->connection->update('task_placement', ['position' => $position], ['task_id' => $id, 'project_id' => $targetId]);
+
+        $csrf = ['HTTP_X_CSRF_TOKEN' => $this->signIn($memberLogin)];
+        self::assertSame(['error' => 'invalid_csrf_token'], $this->request('DELETE', $task, 403, $original));
+        $this->request('DELETE', $task.'/archive', 200, headers: $csrf);
+        self::assertSame($denied, $this->request('DELETE', $task, 409, $original, $owner));
+        $this->request('POST', $task.'/archive', 200, headers: $owner);
+        // Even a repeated timestamp cannot revive a previous confirmation.
+        $this->connection->update('task', ['archived_at' => $archived['archivedAt']], ['id' => $id]);
+        self::assertSame($denied, $this->request('DELETE', $task, 409, $original, $owner));
+
+        $board = $this->request('GET', $source.'/board', 200, headers: $owner);
+        self::assertSame([$first, $last], array_column($board['sections'][0]['tasks'], 'id'));
+        $current = $this->request('GET', $key, 200, headers: $owner);
+        self::assertNotSame($original['confirmation'], $current['deleteConfirmation']);
+        $body = ['confirmation' => $current['deleteConfirmation']];
+        self::assertSame(['id' => $id], $this->request('DELETE', $task, 200, $body, $owner));
+        self::assertSame($missing, $this->request('DELETE', $task, 404, $body, $owner));
+        foreach ([$task, $key, $task.'/fields', $task.'/comments', $task.'/history'] as $path) {
+            self::assertSame($missing, $this->request('GET', $path, 404, headers: $owner));
+        }
+        foreach ([$source, $target] as $project) {
+            self::assertSame([], $this->request('GET', $project.'/archived-tasks', 200, headers: $owner)['tasks']);
+            self::assertSame([], $this->request('GET', $project.'/board?query=Навсегда', 200, headers: $owner)['taskOrder']);
+        }
+        foreach (['task_placement', 'task_field_value', 'task_comment', 'task_history'] as $table) {
+            self::assertSame(0, (int) $this->connection->fetchOne('SELECT COUNT(*) FROM '.$table.' WHERE task_id = ?', [$id]));
+        }
+        self::assertSame($board, $this->request('GET', $source.'/board', 200, headers: $owner));
+        self::assertSame('Сохранённое значение', $this->connection->fetchOne(
+            'SELECT value FROM task_field_value WHERE task_id = ?', [$first],
+        ));
+        self::assertContains($field, $this->request('GET', $source.'/task-fields', 200, headers: $owner));
+    }
+
+    public function testDeletionWaitsForConcurrentProjectOwnershipChange(): void
+    {
+        [$ownerId, , $ownerToken] = $this->createAccount();
+        [$newOwnerId] = $this->createAccount();
+        $owner = ['HTTP_AUTHORIZATION' => 'Bearer '.$ownerToken];
+        $source = $this->createProjectForBoard($owner);
+        $target = $this->createProjectForBoard($owner);
+        $targetId = (int) basename($target);
+        $from = $this->request('GET', $source.'/board', 200, headers: $owner)['sections'][0]['id'];
+        $to = $this->request('GET', $target.'/board', 200, headers: $owner)['sections'][0]['id'];
+        $id = $this->createBoardTask($source, $from, 'Гонка подтверждения', $owner);
+        $this->request('POST', $source.'/tasks/'.$id.'/placements', 201, ['targetProjectId' => $targetId, 'sectionId' => $to], $owner);
+        $task = '/api/tasks/'.$id;
+        $this->request('POST', $task.'/archive', 200, headers: $owner);
+        $confirmation = $this->request('GET', $task, 200, headers: $owner)['deleteConfirmation'];
+
+        $params = $this->connection->getParams();
+        $observer = DriverManager::getConnection($params);
+        $writerPid = $this->connection->fetchOne('SELECT pg_backend_pid()');
+        $workerCode = <<<'PHP'
+            require 'vendor/autoload.php';
+            [$params, $ownerId, $taskId, $confirmation] = json_decode(stream_get_contents(STDIN), true, flags: JSON_THROW_ON_ERROR);
+            $db = Doctrine\DBAL\DriverManager::getConnection($params);
+            $db->executeStatement("SET statement_timeout = '10s'");
+            echo $db->fetchOne('SELECT pg_backend_pid()'), PHP_EOL;
+            $user = new App\Entity\User('deletion-worker');
+            (new ReflectionProperty($user, 'id'))->setValue($user, $ownerId);
+            $lookup = new App\Board\TaskLookup(new App\Board\Boards($db, new App\Board\TaskHistory($db)));
+            $result = (new App\Board\TaskDeletion($db, new App\Board\TaskArchiveStore($db), $lookup))->delete($taskId, $user, $confirmation);
+            echo json_encode($result, JSON_THROW_ON_ERROR);
+            PHP;
+        $worker = null;
+        $this->connection->beginTransaction();
+        try {
+            $this->connection->update('project', ['owner_id' => $newOwnerId], ['id' => $targetId]);
+            $worker = proc_open([PHP_BINARY, '-r', $workerCode], [
+                0 => ['pipe', 'r'], 1 => ['pipe', 'w'], 2 => ['redirect', 1],
+            ], $pipes, dirname(__DIR__));
+            self::assertIsResource($worker);
+            fwrite($pipes[0], json_encode([$params, $ownerId, $id, $confirmation], JSON_THROW_ON_ERROR));
+            fclose($pipes[0]);
+            stream_set_timeout($pipes[1], 12);
+            $workerPid = trim((string) fgets($pipes[1]));
+            self::assertTrue(ctype_digit($workerPid), 'Unexpected worker output: '.$workerPid);
+            $deadline = microtime(true) + 5;
+            do {
+                $blocked = (bool) $observer->fetchOne('SELECT CAST(? AS int) = ANY(pg_blocking_pids(?))', [$writerPid, (int) $workerPid]);
+                if (!$blocked) {
+                    usleep(20_000);
+                }
+            } while (!$blocked && microtime(true) < $deadline);
+            self::assertTrue($blocked, 'Deletion must wait for the pending ownership change.');
+            $this->connection->commit();
+            $result = stream_get_contents($pipes[1]);
+            fclose($pipes[1]);
+            $status = proc_close($worker);
+            $worker = null;
+            self::assertSame(0, $status, $result);
+            self::assertSame('task_action_unavailable', json_decode($result, true, flags: JSON_THROW_ON_ERROR));
+            self::assertSame(2, (int) $observer->fetchOne('SELECT COUNT(*) FROM task_placement WHERE task_id = ?', [$id]));
+        } finally {
+            if ($this->connection->isTransactionActive()) {
+                $this->connection->rollBack();
+            }
+            if (is_resource($worker)) {
+                proc_terminate($worker);
+                fclose($pipes[1]);
+                proc_close($worker);
+            }
+            $observer->close();
+        }
+    }
+
     public function testMovesUseTheChosenColumnAndKeepOtherPlacementsIndependent(): void
     {
         $owner = ['HTTP_AUTHORIZATION' => 'Bearer '.$this->createAccount()[2]];

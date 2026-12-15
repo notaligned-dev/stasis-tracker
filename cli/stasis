@@ -9,6 +9,7 @@ use Stasis\Cli\ProjectCommand;
 use Stasis\Cli\ProjectMemberCommand;
 use Stasis\Cli\ProjectSectionCommand;
 use Stasis\Cli\TaskCommentCommand;
+use Stasis\Cli\TaskDeleteCommand;
 use Stasis\Cli\TaskFieldCommand;
 use Stasis\Cli\WhoAmICommand;
 use Symfony\Component\Console\Application;
@@ -23,6 +24,7 @@ require __DIR__.'/vendor/autoload.php';
 $application = new Application('stasis');
 $api = new ApiClient();
 $application->addCommand(new WhoAmICommand($api));
+$application->addCommand(new TaskDeleteCommand($api));
 foreach (array_keys(ProjectCommand::ACTIONS) as $action) {
     $application->addCommand(new ProjectCommand($action, $api));
 }

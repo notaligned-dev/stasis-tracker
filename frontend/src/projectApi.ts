@@ -15,7 +15,7 @@ export type TaskPlacement = {
   position: number
   key?: string
 }
-export type TaskDetails = Pick<BoardTask, 'id' | 'name' | 'description'> & { placements: TaskPlacement[]; archivedAt?: string }
+export type TaskDetails = Pick<BoardTask, 'id' | 'name' | 'description'> & { placements: TaskPlacement[]; archivedAt?: string; deleteConfirmation?: string }
 export type ArchivedTask = { id: number; name: string; key?: string; sectionName: string; archivedAt: string }
 export type TaskArchiveAction = 'archive' | 'archive-last' | 'unplace'
 export type TaskComment = {
@@ -195,6 +195,10 @@ export function archiveTask(taskId: number, accountId: number, placements: TaskP
 
 export function restoreTask(taskId: number, accountId: number): Promise<{ id: number }> {
   return writeProject('/api/tasks/' + taskId + '/archive', 'DELETE', undefined, accountId)
+}
+
+export function deleteArchivedTask(taskId: number, accountId: number, confirmation: string): Promise<{ id: number }> {
+  return writeProject('/api/tasks/' + taskId, 'DELETE', { confirmation }, accountId)
 }
 
 export function listTaskComments(taskId: number, signal: AbortSignal): Promise<TaskComment[]> {

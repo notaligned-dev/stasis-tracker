@@ -60,6 +60,20 @@ final class TaskArchiveStore
         );
     }
 
+    public function lockForDeletion(int $taskId, int $accountId): bool
+    {
+        return false !== $this->connection->fetchOne(TaskVisibility::CTE.<<<'SQL'
+            SELECT task.id FROM task JOIN visible_task ON visible_task.task_id = task.id FOR UPDATE OF task
+            SQL, TaskVisibility::parameters($taskId, $accountId));
+    }
+
+    public function deletePermanently(int $taskId): void
+    {
+        // Placements, comments and field values cascade. Task history has no foreign key.
+        $this->connection->delete('task', ['id' => $taskId]);
+        $this->connection->delete('task_history', ['task_id' => $taskId]);
+    }
+
     public function setArchived(int $taskId, bool $archived): void
     {
         $this->connection->executeStatement(

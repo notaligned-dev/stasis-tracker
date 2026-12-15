@@ -25,7 +25,16 @@ async function load() {
   }
 }
 
-onMounted(load)
+const archiveUrl = new URL(window.location.href)
+const deleted = archiveUrl.searchParams.get('deleted') === '1'
+
+onMounted(() => {
+  if (deleted) {
+    archiveUrl.searchParams.delete('deleted')
+    window.history.replaceState(window.history.state, '', archiveUrl)
+  }
+  void load()
+})
 onBeforeUnmount(() => controller.abort())
 </script>
 
@@ -37,6 +46,7 @@ onBeforeUnmount(() => controller.abort())
     <p v-else-if="error" class="message" role="alert">{{ error }}</p>
     <template v-else-if="archive">
       <p class="archive-help">Задачи хранятся здесь бессрочно. Откройте задачу, чтобы восстановить её.</p>
+      <p v-if="deleted" class="message" role="status">Задача удалена навсегда.</p>
       <p v-if="!archive.tasks.length" class="surface empty-archive">В этом проекте пока нет архивных задач.</p>
       <div v-else class="surface archive-table">
       <div class="archive-table-head" aria-hidden="true"><span>Задача</span><span>Колонка при архивации</span><span>Дата архивации</span><span></span></div>

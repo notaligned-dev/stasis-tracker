@@ -49,7 +49,15 @@ final class Boards
         return $this->connection->fetchAllAssociative(
             TaskVisibility::PROJECTS.<<<'SQL'
              SELECT task.name, task.description, task.archived_at, placement.project_id, visible_projects.name AS project_name,
-                    visible_projects.code, section.id AS section_id, section.name AS section_name, placement.position
+                    visible_projects.code, section.id AS section_id, section.name AS section_name, placement.position,
+                    CASE WHEN task.archived_at IS NOT NULL AND NOT EXISTS (
+                        SELECT 1 FROM task_placement other
+                        JOIN project board ON board.id = other.project_id
+                        WHERE other.task_id = task.id AND board.owner_id <> :owner_id
+                    ) THEN COALESCE((
+                        SELECT MAX(event.id) FROM task_history event
+                        WHERE event.task_id = task.id AND event.operation = 'archived'
+                    ), 0) END AS deletion_archive_event
              FROM task_placement AS placement
              JOIN task ON task.id = placement.task_id
              JOIN visible_projects ON visible_projects.id = placement.project_id
