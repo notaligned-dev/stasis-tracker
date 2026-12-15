@@ -1,0 +1,67 @@
+services:
+  postgres:
+    image: postgres:17.12-bookworm
+    environment: &pg
+      POSTGRES_DB: stasis_access
+      POSTGRES_USER: stasis_access
+      POSTGRES_PASSWORD: local-account-stand-only
+    tmpfs:
+      - /var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "stasis_access"]
+      interval: 2s
+      timeout: 2s
+      retries: 20
+    networks: [private]
+
+  backend:
+    build: ./backend
+    image: "${COMPOSE_PROJECT_NAME}-backend"
+    environment: &api
+      <<: *pg
+      APP_ENV: prod
+      POSTGRES_HOST: postgres
+      STASIS_SMTP_DSN: "smtp://mailbox:1025?auto_tls=false"
+      STASIS_MAIL_FROM: "tracker@example.com"
+      STASIS_PUBLIC_URL: "http://127.0.0.1:${STASIS_ACCESS_HTTP_PORT:?Set the HTTP port}/"
+    depends_on:
+      postgres:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "php", "-r", "exit(@file_get_contents('http://127.0.0.1/api/health') === false ? 1 : 0);"]
+      interval: 3s
+      timeout: 2s
+      retries: 15
+    networks: [private]
+
+  mail-worker:
+    image: "${COMPOSE_PROJECT_NAME}-backend"
+    pull_policy: never
+    environment: *api
+    command: ["php", "bin/console", "stasis:mail:deliver-recovery", "--watch", "--no-interaction"]
+    depends_on: [backend, mailbox]
+    networks: [private]
+
+  frontend:
+    build: ./frontend
+    image: "${COMPOSE_PROJECT_NAME}-frontend"
+    depends_on:
+      backend:
+        condition: service_healthy
+    ports:
+      - "127.0.0.1:${STASIS_ACCESS_HTTP_PORT:?Set the HTTP port}:80"
+    networks: [private, ingress]
+
+  mailbox:
+    image: axllent/mailpit:v1.30.0@sha256:0059ef81e492a7192af3816281eed6859eb078bd7bdc58b76757c13e10e53a7d
+    environment:
+      MP_MAX_MESSAGES: 100
+    ports:
+      - "127.0.0.1:${STASIS_ACCESS_MAIL_PORT:?Set the mailbox port}:8025"
+    networks: [private, ingress]
+
+networks:
+  private:
+    internal: true
+  ingress:
+

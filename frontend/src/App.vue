@@ -1,5 +1,7 @@
 <script setup lang="ts">
-import { computed, onMounted, onUnmounted, ref } from 'vue'
+import { computed, nextTick, onMounted, onUnmounted, ref } from 'vue'
+import AccountAccessPanel from './AccountAccessPanel.vue'
+import { readAccountLink } from './accountAccessApi'
 import BoardPage from './BoardPage.vue'
 import ProjectsPage from './ProjectsPage.vue'
 import TaskPage from './TaskPage.vue'
@@ -15,6 +17,10 @@ const pageHidden = ref(document.hidden)
 const sessionVisible = computed(() => !checkingSession.value && !pageHidden.value)
 const login = ref('')
 const password = ref('')
+const loginHeading = ref<HTMLElement>()
+const accountLink = ref(readAccountLink())
+const accessOpen = ref(accountLink.value !== null)
+const accessNavigation = ref(0)
 const error = ref('')
 const boardProjectId = window.location.pathname.match(/^\/projects\/([1-9]\d*)\/board\/?$/)?.[1]
 const archiveRoute = window.location.pathname.match(/^\/projects\/([1-9]\d*)\/archive(?:\/([1-9]\d*))?\/?$/)
@@ -153,7 +159,31 @@ function onStorage(event: StorageEvent) {
   if (event.key === sessionChangeKey) sessionChanged()
 }
 
+function openAccountLink() {
+  const link = readAccountLink()
+  if (!link) return
+  accountLink.value = link
+  accessNavigation.value++
+  accessOpen.value = true
+}
+
+function openRecovery() {
+  password.value = ''
+  error.value = ''
+  accessOpen.value = true
+}
+
+async function closeAccess(completed: boolean, registeredLogin?: string) {
+  if (completed && user.value) await signOut()
+  if (registeredLogin) login.value = registeredLogin
+  accountLink.value = null
+  accessOpen.value = false
+  await nextTick()
+  loginHeading.value?.focus()
+}
+
 onMounted(() => {
+  window.addEventListener('hashchange', openAccountLink)
   window.addEventListener('pageshow', restoreSession)
   window.addEventListener('focus', refreshVisibleSession)
   window.addEventListener('storage', onStorage)
@@ -162,6 +192,7 @@ onMounted(() => {
 })
 onUnmounted(() => {
   sessionCheck++
+  window.removeEventListener('hashchange', openAccountLink)
   window.removeEventListener('pageshow', restoreSession)
   window.removeEventListener('focus', refreshVisibleSession)
   window.removeEventListener('storage', onStorage)
@@ -170,7 +201,7 @@ onUnmounted(() => {
 </script>
 
 <template>
-  <div class="app-shell" :class="{ 'showing-board': user && boardProjectId }">
+  <div class="app-shell" :class="{ 'showing-board': user && boardProjectId && !accessOpen }">
     <header class="app-header">
       <h1 class="app-brand">
         <svg viewBox="0 0 32 32" aria-hidden="true">
@@ -179,14 +210,15 @@ onUnmounted(() => {
         </svg>
         Stasis Tracker
       </h1>
-      <div v-if="user && sessionVisible" class="account">
+      <div v-if="user && sessionVisible && !accessOpen" class="account">
         <span class="account-login" :title="user.login">{{ user.login }}</span>
         <button class="button" type="button" :disabled="pending" @click="signOut">Выйти</button>
       </div>
     </header>
 
     <main class="app-main">
-      <section v-if="!sessionReady" class="surface login-panel" aria-label="Сессия">
+      <AccountAccessPanel v-if="accessOpen" :key="accessNavigation" :link="accountLink" @close="closeAccess" />
+      <section v-else-if="!sessionReady" class="surface login-panel" aria-label="Сессия">
         <p v-if="checkingSession || pending" role="status">Проверяем сессию…</p>
         <template v-else>
           <p v-if="error" class="message" role="alert">{{ error }}</p>
@@ -212,7 +244,7 @@ onUnmounted(() => {
       </div>
 
       <section v-else class="surface login-panel" aria-labelledby="login-title">
-        <h2 id="login-title">Вход</h2>
+        <h2 id="login-title" ref="loginHeading" tabindex="-1">Вход</h2>
         <form class="form-stack" @submit.prevent="signIn">
           <label>
             Логин
@@ -226,38 +258,16 @@ onUnmounted(() => {
           <p v-if="error" class="message" role="alert">{{ error }}</p>
           <button class="button button-primary" type="submit" :disabled="pending">{{ pending ? 'Вход…' : 'Войти' }}</button>
         </form>
+        <button class="access-link" type="button" :disabled="pending" @click="openRecovery">Забыл пароль</button>
+        <p class="access-note">Для регистрации нужна одноразовая ссылка. Если у вас нет приглашения, обратитесь к оператору.</p>
       </section>
     </main>
   </div>
 </template>
 
 <style scoped>
-.login-panel {
-  max-width: 26.5rem;
-  margin: clamp(2rem, 6vw, 5rem) auto 2rem;
-  padding: clamp(1.25rem, 3vw, 1.75rem);
-}
-
-.login-panel h2 {
-  margin: 0 0 1.4rem;
-  font-size: 1.875rem;
-}
-
-.login-panel > p:first-child {
-  margin-top: 0;
-}
-
-.login-panel .button-primary {
-  margin-top: 0.35rem;
-}
-
 .app-error {
   margin: 0.5rem var(--page-gutter);
 }
 
-@media (max-width: 30rem) {
-  .login-panel {
-    margin-inline: var(--page-gutter);
-  }
-}
 </style>

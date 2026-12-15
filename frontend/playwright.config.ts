@@ -7,6 +7,7 @@ if (!baseURL || !/^http:\/\/127\.0\.0\.1:\d+\/$/.test(baseURL)) {
 
 export default defineConfig({
   testDir: './e2e',
+  outputDir: process.env.STASIS_ACCESS_ARTIFACTS || 'test-results',
   testMatch: '**/*.e2e.ts',
   use: { baseURL, channel: process.env.STASIS_BROWSER_CHANNEL || undefined },
 })

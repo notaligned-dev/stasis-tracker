@@ -10,6 +10,7 @@ use Symfony\Component\Security\Core\User\UserInterface;
 #[ORM\Table(name: 'app_user')]
 #[ORM\UniqueConstraint(name: 'uniq_app_user_login', columns: ['login'])]
 #[ORM\UniqueConstraint(name: 'uniq_app_user_api_token_hash', columns: ['api_token_hash'])]
+#[ORM\UniqueConstraint(name: 'uniq_app_user_email', columns: ['email'])]
 class User implements UserInterface, PasswordAuthenticatedUserInterface
 {
     #[ORM\Id]
@@ -22,6 +23,12 @@ class User implements UserInterface, PasswordAuthenticatedUserInterface
 
     #[ORM\Column(length: 64, nullable: true)]
     private ?string $apiTokenHash = null;
+
+    #[ORM\Column(length: 254, nullable: true)]
+    private ?string $email = null;
+
+    #[ORM\Column(type: 'bigint', nullable: true)]
+    private ?int $passwordChangedUs = null;
 
     public function __construct(
         #[ORM\Column(length: 64)]
@@ -67,7 +74,7 @@ class User implements UserInterface, PasswordAuthenticatedUserInterface
     public function __serialize(): array
     {
         $data = (array) $this;
-        unset($data["\0".self::class."\0apiTokenHash"]);
+        unset($data["\0".self::class."\0apiTokenHash"], $data["\0".self::class."\0email"], $data["\0".self::class."\0passwordChangedUs"]);
         // Symfony uses the checksum to invalidate sessions when the password changes.
         $data["\0".self::class."\0password"] = hash('crc32c', $this->password);
 

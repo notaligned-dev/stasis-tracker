@@ -20,11 +20,15 @@ services:
 
   backend:
     build: ./backend
-    environment:
+    environment: &backend-env
+      APP_ENV: prod
       POSTGRES_HOST: postgres
       POSTGRES_DB: ${POSTGRES_DB:-stasis}
       POSTGRES_USER: ${POSTGRES_USER:-stasis}
       POSTGRES_PASSWORD: "${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}"
+      STASIS_SMTP_DSN: "${STASIS_SMTP_DSN:-}"
+      STASIS_MAIL_FROM: "${STASIS_MAIL_FROM:-}"
+      STASIS_PUBLIC_URL: "${STASIS_PUBLIC_URL:-}"
     depends_on:
       postgres:
         condition: service_healthy
@@ -33,6 +37,16 @@ services:
       interval: 5s
       timeout: 3s
       retries: 10
+
+  mail-worker:
+    profiles: [mail]
+    build: ./backend
+    environment: *backend-env
+    command: ["php", "bin/console", "stasis:mail:deliver-recovery", "--watch", "--no-interaction"]
+    restart: unless-stopped
+    depends_on:
+      backend:
+        condition: service_healthy
 
   frontend:
     build: ./frontend

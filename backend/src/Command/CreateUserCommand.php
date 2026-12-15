@@ -2,6 +2,7 @@
 
 namespace App\Command;
 
+use App\Account\AccountInput;
 use App\Entity\User;
 use Doctrine\DBAL\Exception\UniqueConstraintViolationException;
 use Doctrine\ORM\EntityManagerInterface;
@@ -10,10 +11,8 @@ use Symfony\Component\Console\Command\Command;
 use Symfony\Component\Console\Input\InputArgument;
 use Symfony\Component\Console\Input\InputInterface;
 use Symfony\Component\Console\Output\OutputInterface;
-use Symfony\Component\Console\Question\Question;
 use Symfony\Component\Console\Style\SymfonyStyle;
 use Symfony\Component\PasswordHasher\Hasher\UserPasswordHasherInterface;
-use Symfony\Component\PasswordHasher\PasswordHasherInterface;
 
 #[AsCommand(name: 'stasis:user:create', description: 'Создать учётную запись Stasis Tracker')]
 final class CreateUserCommand extends Command
@@ -45,13 +44,13 @@ final class CreateUserCommand extends Command
             return Command::INVALID;
         }
 
-        $password = $this->askPassword($io, 'Пароль');
-        if ('' === $password || strlen($password) > PasswordHasherInterface::MAX_PASSWORD_LENGTH) {
-            $io->error('Введите непустой пароль длиной до '.PasswordHasherInterface::MAX_PASSWORD_LENGTH.' байт.');
+        $password = PasswordPrompt::ask($io, 'Пароль');
+        if ('invalid_password' === AccountInput::passwordError($password, $password)) {
+            $io->error(PasswordPrompt::invalidMessage());
 
             return Command::INVALID;
         }
-        if ($password !== $this->askPassword($io, 'Повторите пароль')) {
+        if ($password !== PasswordPrompt::ask($io, 'Повторите пароль')) {
             $io->error('Пароли не совпадают.');
 
             return Command::INVALID;
@@ -73,13 +72,4 @@ final class CreateUserCommand extends Command
         return Command::SUCCESS;
     }
 
-    private function askPassword(SymfonyStyle $io, string $prompt): string
-    {
-        $question = new Question($prompt);
-        $question->setHidden(true);
-        $question->setHiddenFallback(false);
-        $question->setTrimmable(false);
-
-        return rtrim($io->askQuestion($question) ?? '', "\r\n");
-    }
 }
