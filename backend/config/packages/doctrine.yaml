@@ -1,7 +1,7 @@
 doctrine:
     dbal:
         # Board, history and account access tables are managed by SQL migrations.
-        schema_filter: '~^(?!(board_section|task|task_placement|task_subtask|task_history|account_link|account_recovery_job|account_recovery_rate)$)~'
+        schema_filter: '~^(?!(board_section|task|task_placement|task_subtask|task_relation|task_history|account_link|account_recovery_job|account_recovery_rate)$)~'
         driver: pdo_pgsql
         host: '%env(POSTGRES_HOST)%'
         dbname: '%env(POSTGRES_DB)%'

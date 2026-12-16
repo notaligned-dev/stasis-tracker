@@ -62,6 +62,8 @@ final class ApiClient
                 'archive_required' => 'Это единственное размещение. Чтобы перенести задачу в архив, явно выполните tasks:archive <ID задачи>.',
                 'subtask_placement_required' => 'Перед отсоединением внутренней подзадачи укажите --project и --section.',
                 'subtask_unavailable' => 'Связь или действие недоступны. Проверьте текущее состояние задач.',
+                'relation_unavailable' => 'Связь недоступна. Выберите другой тип или задачу.',
+                'invalid_relation' => 'Проверьте параметры связи.',
                 'task_action_unavailable' => 'Не удалось выполнить действие. Проверьте текущее состояние задачи и попробуйте ещё раз.',
                 default => sprintf('API вернул HTTP %d.', $status),
             };

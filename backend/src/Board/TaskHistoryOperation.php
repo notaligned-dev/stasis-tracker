@@ -14,4 +14,6 @@ enum TaskHistoryOperation: string
     case SubtaskCreated = 'subtask_created';
     case SubtaskLinked = 'subtask_linked';
     case SubtaskUnlinked = 'subtask_unlinked';
+    case RelationAdded = 'relation_added';
+    case RelationRemoved = 'relation_removed';
 }

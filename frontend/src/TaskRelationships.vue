@@ -1,10 +1,11 @@
 <script setup lang="ts">
 import { computed, nextTick, ref, shallowRef, useId } from 'vue'
 import TaskSubtaskDialog from './TaskSubtaskDialog.vue'
+import TaskRelationsSection from './TaskRelationsSection.vue'
 import type { TaskDetails, TaskReference } from './projectApi'
 
-const props = defineProps<{ task: TaskDetails; accountId: number; projectId?: string; inPanel?: boolean }>()
-const emit = defineEmits<{ navigate: [id: number, returnFocus?: number]; changed: []; unauthenticated: []; 'session-changed': [] }>()
+const props = defineProps<{ task: TaskDetails; accountId: number; projectId?: string; inPanel?: boolean; focusRelation?: string }>()
+const emit = defineEmits<{ navigate: [id: number, returnFocus?: number | string]; changed: []; unauthenticated: []; 'session-changed': [] }>()
 const titleId = useId()
 const menu = ref<HTMLDetailsElement>()
 const dialog = ref<{ kind: 'create' | 'link' | 'detach' | 'place'; task: TaskReference; parentId: number }>()
@@ -20,7 +21,7 @@ function reference(task: TaskReference) {
   return placement(task)?.key ?? 'ID ' + task.id
 }
 
-function navigate(event: MouseEvent, task: TaskReference, returnFocus?: number) {
+function navigate(event: MouseEvent, task: TaskReference, returnFocus?: number | string) {
   if (!props.inPanel || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey || event.button !== 0) return
   event.preventDefault()
   emit('navigate', task.id, returnFocus)
@@ -97,6 +98,9 @@ async function close(changed = false) {
       </li>
     </ul>
   </section>
+  <TaskRelationsSection :key="task.id + ':' + accountId" :task="task" :account-id="accountId" :project-id="projectId"
+    :in-panel="inPanel" :focus-relation="focusRelation" @navigate="(id, focus) => emit('navigate', id, focus)"
+    @changed="emit('changed')" @unauthenticated="emit('unauthenticated')" @session-changed="emit('session-changed')" />
   <TaskSubtaskDialog v-if="dialog" :action="dialog.kind" :task="dialog.task" :parent-id="dialog.parentId" :account-id="accountId"
     @cancel="close()" @saved="close(true)" @unauthenticated="emit('unauthenticated')" @session-changed="emit('session-changed')" />
 </template>

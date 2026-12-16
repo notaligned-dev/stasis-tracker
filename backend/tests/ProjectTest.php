@@ -55,6 +55,260 @@ final class ProjectTest extends WebTestCase
         parent::tearDown();
     }
 
+
+    public function testRelatedTasksAreGlobalDirectionalAndVisibleFromBothEnds(): void
+    {
+        $owner = ['HTTP_AUTHORIZATION' => 'Bearer '.$this->createAccount()[2]];
+        [$memberId, $login, $token] = $this->createAccount();
+        $member = ['HTTP_AUTHORIZATION' => 'Bearer '.$token];
+        $site = $this->createProjectForBoard($owner);
+        $demo = $this->createProjectForBoard($owner);
+        $this->request('PATCH', $site, 200, ['code' => 'UX'], $owner);
+        $this->request('PATCH', $demo, 200, ['code' => 'DV'], $owner);
+        foreach ([$site, $demo] as $project) {
+            $this->request('POST', $project.'/members', 200, ['login' => $login], $owner);
+        }
+        $section = $this->request('GET', $site.'/board', 200, headers: $owner)['sections'][0]['id'];
+        $demoSection = $this->request('GET', $demo.'/board', 200, headers: $owner)['sections'][0]['id'];
+        $a = $this->createBoardTask($site, $section, 'Сверстать форму', $owner);
+        $b = $this->createBoardTask($demo, $demoSection, 'Проверить отправку', $owner);
+        $this->request('POST', $site.'/tasks/'.$a.'/placements', 201,
+            ['targetProjectId' => (int) basename($demo), 'sectionId' => $demoSection], $owner);
+        $aUrl = '/api/tasks/'.$a;
+        $bUrl = '/api/tasks/'.$b;
+        $c = $this->request('POST', $aUrl.'/subtasks', 201, ['name' => 'Настроить поля'], $owner)['id'];
+        $this->taskIds[] = $c;
+        $cUrl = '/api/tasks/'.$c;
+        $original = $this->request('GET', $aUrl, 200, headers: $owner);
+
+        foreach (['Проверить', 'dv-'.$b, (string) $b] as $query) {
+            $found = $this->request('GET', $aUrl.'/relations/candidates?query='.rawurlencode($query), 200, headers: $member);
+            self::assertSame([$b], array_column($found, 'id'));
+        }
+        $found = $this->request('GET', $aUrl.'/relations/candidates?query=ID%20'.$c, 200, headers: $member);
+        self::assertSame([['id' => $c, 'name' => 'Настроить поля', 'placements' => []]], $found);
+        $related = $this->request('POST', $aUrl.'/relations', 201, ['taskId' => $b, 'type' => 'blocks'], $member);
+        $mirror = $this->request('GET', $bUrl.'/relations', 200, headers: $owner)[0];
+        self::assertSame([$related['id'], 'waits_for', $a], [$mirror['id'], $mirror['type'], $mirror['task']['id']]);
+        self::assertSame(['UX-'.$a, 'DV-'.$a], array_column($mirror['task']['placements'], 'key'));
+        self::assertSame([], $this->request('GET', $aUrl.'/relations/candidates?query='.$b, 200, headers: $member));
+
+        $this->request('POST', $bUrl.'/relations', 409, ['taskId' => $a, 'type' => 'related'], $member);
+        $this->request('POST', $aUrl.'/relations', 409, ['taskId' => $a, 'type' => 'related'], $member);
+        $this->request('POST', $bUrl.'/relations', 201, ['taskId' => $c, 'type' => 'blocks'], $owner);
+        self::assertSame(['error' => 'relation_unavailable'], $this->request('POST', $cUrl.'/relations', 409,
+            ['taskId' => $a, 'type' => 'blocks'], $owner));
+        $neutral = $this->request('POST', $cUrl.'/relations', 201, ['taskId' => $a, 'type' => 'related'], $owner);
+        self::assertSame('related', $this->request('GET', $aUrl.'/relations', 200, headers: $owner)[1]['type']);
+        self::assertSame($a, $neutral['task']['id']);
+        self::assertSame($original, $this->request('GET', $aUrl, 200, headers: $owner));
+        self::assertSame('relation_added', $this->request('GET', $aUrl.'/history', 200, headers: $owner)['events'][0]['operation']);
+
+        $this->request('DELETE', $demo.'/members/'.$memberId, 200, headers: $owner);
+        $visible = $this->request('GET', $aUrl.'/relations', 200, headers: $member);
+        self::assertSame([$c], array_column(array_column($visible, 'task'), 'id'));
+        $history = $this->request('GET', $aUrl.'/history', 200, headers: $member);
+        self::assertNotContains($b, array_column(array_column($history['events'], 'relatedTask'), 'id'));
+        $this->request('GET', '/api/tasks/DV-'.$b, 404, headers: $member);
+        $this->request('DELETE', $aUrl.'/relations/'.$related['id'], 404, headers: $member);
+
+        $this->request('POST', $bUrl.'/archive', 200, headers: $owner);
+        self::assertSame('waits_for', $this->request('GET', $bUrl.'/relations', 200, headers: $owner)[0]['type']);
+        $this->request('DELETE', $aUrl.'/relations/'.$related['id'], 404, headers: $owner);
+        $this->request('DELETE', $bUrl.'/archive', 200, headers: $owner);
+        $this->request('DELETE', $bUrl.'/relations/'.$related['id'], 200, headers: $owner);
+        $recreated = $this->request('POST', $bUrl.'/relations', 201, ['taskId' => $a, 'type' => 'waits_for'], $owner);
+        self::assertNotSame($related['id'], $recreated['id']);
+        $this->request('DELETE', $aUrl.'/relations/'.$related['id'], 404, headers: $owner);
+        $this->request('POST', $bUrl.'/archive', 200, headers: $owner);
+        $archived = $this->request('GET', $bUrl, 200, headers: $owner);
+        $this->request('DELETE', $bUrl, 200, ['confirmation' => $archived['deleteConfirmation']], $owner);
+        self::assertSame($original, $this->request('GET', $aUrl, 200, headers: $owner));
+        self::assertSame([$neutral['id']], array_column($this->request('GET', $cUrl.'/relations', 200, headers: $owner), 'id'));
+    }
+
+
+
+    public function testRelationSearchMatchesTitlesThatLookLikeReferences(): void
+    {
+        $owner = ['HTTP_AUTHORIZATION' => 'Bearer '.$this->createAccount()[2]];
+        [, $login, $token] = $this->createAccount();
+        $member = ['HTTP_AUTHORIZATION' => 'Bearer '.$token];
+        $site = $this->createProjectForBoard($owner);
+        $closed = $this->createProjectForBoard($owner);
+        $this->request('PATCH', $closed, 200, ['code' => 'PX'], $owner);
+        $this->request('POST', $site.'/members', 200, ['login' => $login], $owner);
+        $siteSection = $this->request('GET', $site.'/board', 200, headers: $owner)['sections'][0]['id'];
+        $closedSection = $this->request('GET', $closed.'/board', 200, headers: $owner)['sections'][0]['id'];
+        $anchor = $this->createBoardTask($site, $siteSection, 'Q-987654', $owner);
+        $target = $this->createBoardTask($site, $siteSection, 'Обычное название', $owner);
+        $linked = $this->createBoardTask($site, $siteSection, 'Q-987654', $owner);
+        $decoy = $this->createBoardTask($site, $siteSection, '987654', $owner);
+        $hidden = $this->createBoardTask($closed, $closedSection, 'Q-987654', $owner);
+        $path = '/api/tasks/'.$anchor.'/relations';
+        $this->request('POST', $path, 201, ['taskId' => $linked, 'type' => 'related'], $member);
+        $search = fn (string $query, array $actor): array => $this->request(
+            'GET', $path.'/candidates?query='.rawurlencode($query), 200, headers: $actor,
+        );
+
+        foreach (['404', 'Q-987654', 'ID 987654', '000987654', '0', '000'] as $title) {
+            $this->request('PATCH', '/api/tasks/'.$target, 200, ['name' => $title], $owner);
+            $found = $search($title, $member);
+            self::assertContains($target, array_column($found, 'id'), $title);
+            self::assertNotContains($hidden, array_column($found, 'id'), $title);
+            self::assertNotContains($anchor, array_column($found, 'id'), $title);
+            self::assertNotContains($linked, array_column($found, 'id'), $title);
+            if ('000987654' === $title) {
+                self::assertNotContains($decoy, array_column($found, 'id'), $title);
+            }
+        }
+
+        $hiddenKey = 'PX-'.$hidden;
+        $this->request('PATCH', '/api/tasks/'.$target, 200, ['name' => $hiddenKey], $owner);
+        self::assertSame([$hidden, $target], array_column($search(strtolower($hiddenKey), $owner), 'id'));
+        $limited = $search(strtolower($hiddenKey), $member);
+        self::assertSame([$target], array_column($limited, 'id'));
+        self::assertNotContains($hiddenKey, array_column($limited[0]['placements'], 'key'));
+        self::assertNotContains($anchor, array_column($search((string) $anchor, $member), 'id'));
+        self::assertNotContains($linked, array_column($search((string) $linked, $member), 'id'));
+    }
+
+    public function testRelationSearchPrioritizesExactVisibleReferencesBeforeTheLimit(): void
+    {
+        $owner = ['HTTP_AUTHORIZATION' => 'Bearer '.$this->createAccount()[2]];
+        $site = $this->createProjectForBoard($owner);
+        $other = $this->createProjectForBoard($owner);
+        $this->request('PATCH', $site, 200, ['code' => 'UX'], $owner);
+        $this->request('PATCH', $other, 200, ['code' => 'DV'], $owner);
+        $section = $this->request('GET', $site.'/board', 200, headers: $owner)['sections'][0]['id'];
+        $otherSection = $this->request('GET', $other.'/board', 200, headers: $owner)['sections'][0]['id'];
+        $anchor = $this->createBoardTask($site, $section, 'Открытая задача', $owner);
+        $byName = [];
+        for ($index = 0; $index < 33; ++$index) {
+            $byName[] = $this->createBoardTask($site, $section, 'Совпадение по названию', $owner);
+        }
+        $exact = $this->createBoardTask($site, $section, 'Точное совпадение', $owner);
+        $this->request('POST', $site.'/tasks/'.$exact.'/placements', 201,
+            ['targetProjectId' => (int) basename($other), 'sectionId' => $otherSection], $owner);
+
+        foreach ([...$byName, $exact] as $id) {
+            $this->connection->update('task', ['name' => "UX-$exact DV-$exact ID 000$exact"], ['id' => $id]);
+        }
+        $path = '/api/tasks/'.$anchor.'/relations/candidates?query=';
+        $expected = [$exact, ...array_slice($byName, 0, 29)];
+        foreach ([(string) $exact, '000'.$exact, 'ID 000'.$exact, 'ux-'.$exact, 'DV-'.$exact] as $query) {
+            $found = $this->request('GET', $path.rawurlencode($query), 200, headers: $owner);
+            self::assertSame($expected, array_column($found, 'id'), $query);
+            self::assertSame(['UX-'.$exact, 'DV-'.$exact], array_column($found[0]['placements'], 'key'));
+        }
+    }
+
+
+    public static function concurrentRelationWrites(): iterable
+    {
+        yield 'duplicate pair' => ['duplicate', 'relation_unavailable', 1];
+        yield 'cycle closed from another task' => ['cycle', 'relation_unavailable', 2];
+        yield 'membership removed while waiting' => ['revoked', 'task_not_found', 0];
+    }
+
+    #[DataProvider('concurrentRelationWrites')]
+    public function testRelationWriteRechecksGraphAndAccessAfterWaiting(string $scenario, string $rejected, int $count): void
+    {
+        [$ownerId, , $ownerToken] = $this->createAccount();
+        [$memberId, $memberLogin] = $this->createAccount();
+        $owner = ['HTTP_AUTHORIZATION' => 'Bearer '.$ownerToken];
+        $site = $this->createProjectForBoard($owner);
+        $demo = $this->createProjectForBoard($owner);
+        foreach ([$site, $demo] as $project) {
+            $this->request('POST', $project.'/members', 200, ['login' => $memberLogin], $owner);
+        }
+        $firstColumn = $this->request('GET', $site.'/board', 200, headers: $owner)['sections'][0]['id'];
+        $secondColumn = $this->request('GET', $demo.'/board', 200, headers: $owner)['sections'][0]['id'];
+        $a = $this->createBoardTask($site, $firstColumn, 'Первая задача', $owner);
+        $b = $this->createBoardTask($demo, $secondColumn, 'Вторая задача', $owner);
+        $c = $this->createBoardTask($demo, $secondColumn, 'Третья задача', $owner);
+
+        $db = $this->connection;
+        $observer = DriverManager::getConnection($db->getParams());
+        $writerPid = $db->fetchOne('SELECT pg_backend_pid()');
+        $workerCode = <<<'PHP'
+            require 'vendor/autoload.php';
+            [$params, $accountId, $from, $to, $type] = json_decode(stream_get_contents(STDIN), true, flags: JSON_THROW_ON_ERROR);
+            $db = Doctrine\DBAL\DriverManager::getConnection($params);
+            $db->executeStatement("SET statement_timeout = '10s'");
+            echo $db->fetchOne('SELECT pg_backend_pid()'), PHP_EOL;
+            $service = new App\Board\TaskRelations($db,
+                new App\Board\TaskRelationStore($db, new App\Board\TaskSubtaskStore($db)), new App\Board\TaskHistory($db));
+            echo json_encode($service->add($from, $to, App\Board\TaskRelationType::from($type), $accountId), JSON_THROW_ON_ERROR);
+            PHP;
+        $worker = null;
+        $db->beginTransaction();
+        try {
+            $subtasks = new \App\Board\TaskSubtaskStore($db);
+            $store = new \App\Board\TaskRelationStore($db, $subtasks);
+            $service = new \App\Board\TaskRelations($db, $store, new TaskHistory($db));
+            $from = match ($scenario) { 'cycle' => $c, 'duplicate' => $b, default => $a };
+            $target = 'revoked' === $scenario ? $b : $a;
+
+            if ('revoked' === $scenario) {
+                // Hold an endpoint, so the member loses access after the graph lock was taken.
+                $subtasks->lockTasks([$b]);
+            } else {
+                self::assertIsArray($service->add($a, $b, \App\Board\TaskRelationType::Blocks, $ownerId));
+                if ('cycle' === $scenario) {
+                    self::assertIsArray($service->add($b, $c, \App\Board\TaskRelationType::Blocks, $ownerId));
+                }
+            }
+
+            $worker = proc_open([PHP_BINARY, '-r', $workerCode], [
+                0 => ['pipe', 'r'], 1 => ['pipe', 'w'], 2 => ['redirect', 1],
+            ], $pipes, dirname(__DIR__));
+            self::assertIsResource($worker);
+            fwrite($pipes[0], json_encode([$db->getParams(), $memberId, $from, $target, 'duplicate' === $scenario ? 'related' : 'blocks'], JSON_THROW_ON_ERROR));
+            fclose($pipes[0]);
+            stream_set_timeout($pipes[1], 12);
+            $workerPid = trim((string) fgets($pipes[1]));
+            self::assertTrue(ctype_digit($workerPid), 'Unexpected worker output: '.$workerPid);
+            $deadline = microtime(true) + 5;
+            do {
+                $blocked = (bool) $observer->fetchOne('SELECT CAST(? AS int) = ANY(pg_blocking_pids(?))', [$writerPid, (int) $workerPid]);
+                if (!$blocked) {
+                    usleep(20_000);
+                }
+            } while (!$blocked && microtime(true) < $deadline);
+            self::assertTrue($blocked, 'Relation write must wait for the other transaction.');
+            if ('revoked' === $scenario) {
+                $db->delete('project_member', ['project_id' => (int) basename($demo), 'user_id' => $memberId]);
+            }
+            $db->commit();
+
+            $response = stream_get_contents($pipes[1]);
+            fclose($pipes[1]);
+            $exit = proc_close($worker);
+            $worker = null;
+            self::assertSame(0, $exit, $response);
+            self::assertSame($rejected, json_decode($response, true, flags: JSON_THROW_ON_ERROR));
+            self::assertSame($count, (int) $observer->fetchOne(
+                'SELECT count(*) FROM task_relation WHERE first_task_id IN (?, ?, ?) AND second_task_id IN (?, ?, ?)',
+                [$a, $b, $c, $a, $b, $c],
+            ));
+            self::assertSame(2 * $count, (int) $observer->fetchOne(
+                "SELECT count(*) FROM task_history WHERE operation = 'relation_added' AND task_id IN (?, ?, ?)", [$a, $b, $c],
+            ));
+        } finally {
+            if ($db->isTransactionActive()) {
+                $db->rollBack();
+            }
+            if (is_resource($worker)) {
+                proc_terminate($worker);
+                fclose($pipes[1]);
+                proc_close($worker);
+            }
+            $observer->close();
+        }
+    }
+
+
     public function testInternalSubtaskKeepsItsOwnIdentityThroughPlacementAndParentDeletion(): void
     {
         [, , $token] = $this->createAccount();

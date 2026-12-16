@@ -66,7 +66,7 @@ const inlineEditing = ref<InlineEditing | null>(null)
 const taskAction = ref<TaskAction | null>(null)
 const relatedId = ref<number>()
 const relationshipDetails = ref<TaskDetails>()
-const returnFocusId = ref<number>()
+const returnFocusId = ref<number | string>()
 let relationshipRequest: AbortController | undefined
 const editorInitial = ref<ProjectFields | null>(null)
 const editorDraft = ref<Partial<ProjectFields>>()
@@ -188,7 +188,7 @@ async function refreshRelationships(taskId = taskAction.value?.taskId) {
     const task = await getTaskById(String(taskId), request.signal)
     if (!request.signal.aborted && taskAction.value?.taskId === taskId) {
       relationshipDetails.value = task.placements.some(p => String(p.projectId) === props.projectId) ? task : undefined
-      if (returnFocusId.value !== undefined) {
+      if (typeof returnFocusId.value === 'number') {
         const id = returnFocusId.value
         returnFocusId.value = undefined
         await nextTick()
@@ -200,7 +200,7 @@ async function refreshRelationships(taskId = taskAction.value?.taskId) {
   }
 }
 
-function navigateRelationship(id: number, focus?: number) {
+function navigateRelationship(id: number, focus?: number | string) {
   if (id === taskAction.value?.taskId) {
     relatedId.value = undefined
     returnFocusId.value = focus
@@ -217,6 +217,7 @@ async function relationshipsChanged() {
 
 watch(() => taskAction.value, (action) => {
   relationshipDetails.value = undefined
+  returnFocusId.value = undefined
   relatedId.value = undefined
   if (action?.kind === 'view-task') void refreshRelationships(action.taskId)
   else relationshipRequest?.abort()
@@ -762,7 +763,7 @@ onMounted(() => {
           <TaskFieldValues :task-id="activeTask.task.id" :initial="activeTask.task.fields"
             :write="taskFieldWrites.states.get(activeTask.task.id)"
             @values="updateFieldValues" @save="taskFieldWrites.save" @unauthenticated="emit('unauthenticated')" />
-          <TaskRelationships v-if="relationshipDetails" :task="relationshipDetails" :account-id="userId" :project-id="projectId" in-panel
+          <TaskRelationships v-if="relationshipDetails" :task="relationshipDetails" :account-id="userId" :project-id="projectId" in-panel :focus-relation="typeof returnFocusId === 'string' ? returnFocusId : undefined"
             @navigate="navigateRelationship" @changed="relationshipsChanged"
             @unauthenticated="emit('unauthenticated')" @session-changed="emit('session-changed')" />
           <p v-if="taskError" class="message" role="alert">{{ taskError }}</p>

@@ -12,7 +12,7 @@ import { useTaskFieldWrites } from './taskFieldWrites'
 
 const props = defineProps<{ taskId: number; projectId: string; accountId: number }>()
 const emit = defineEmits<{
-  dismiss: []; navigate: [id: number, returnFocus?: number]; changed: []; unauthenticated: []; 'session-changed': []
+  dismiss: []; navigate: [id: number, returnFocus?: number | string]; changed: []; unauthenticated: []; 'session-changed': []
 }>()
 const task = ref<TaskDetails>()
 const editing = ref(false)

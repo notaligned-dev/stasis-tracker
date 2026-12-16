@@ -192,6 +192,19 @@ php cli/stasis tasks:field-set 13 field_7 --clear --json
 
 Обе команды возвращают список полей задачи с текущими значениями, включая `null` для пустых. Пользователь с доступом хотя бы к одному размещению может читать поля всей задачи и менять их, пока задача активна. [Общие значения, права и HTTP API](docs/project-access.md#http-api-полей-задач)
 
+## Связанные задачи
+
+В карточке выберите тип слева и задачу справа в результате поиска. Порядок выбора свободный. В списке каждой карточки тип читается от её лица, а ссылка ведёт на постоянную страницу второй задачи. Оба конца одной связи доступны для снятия из меню строки. [Права и HTTP API](docs/project-access.md#связанные-задачи)
+
+```powershell
+php cli/stasis tasks:relation-find 142 "Проверить отправку" --json
+php cli/stasis tasks:relation-add 142 143 blocks --json
+php cli/stasis tasks:relations 143 --json
+php cli/stasis tasks:relation-remove 143 1 --json
+```
+
+Последний аргумент снятия берётся из поля id команды tasks:relations. Для поиска подзадачи без своего ключа укажите глобальный ID.
+
 ## Подзадачи
 
 В карточке родителя можно создать подзадачу, привязать существующую задачу, добавить внутреннюю задачу на доску или отсоединить её. [Сценарии и команды CLI](docs/task-subtasks.md)
@@ -216,6 +229,7 @@ php cli/tests/board.php
 php cli/tests/comments.php
 php cli/tests/task-fields.php
 php cli/tests/subtasks.php
+php cli/tests/relations.php
 ```
 
 Для тестов веб-клиента вне Docker используйте версию Node.js из [Dockerfile веб-клиента](frontend/Dockerfile).

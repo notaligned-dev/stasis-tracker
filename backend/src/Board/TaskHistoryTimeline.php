@@ -70,6 +70,9 @@ final class TaskHistoryTimeline
         if (isset($snapshot['field']) && !$hasProject) {
             $values['field'] = array_intersect_key($snapshot['field'], ['key' => true, 'name' => true, 'type' => true, 'value' => true]);
         }
+        if (is_string($snapshot['relationType'] ?? null) && TaskRelationType::tryFrom($snapshot['relationType'])) {
+            $values['relationType'] = $snapshot['relationType'];
+        }
         if ($hasProject) {
             $values += array_intersect_key($snapshot, ['sectionId' => true, 'position' => true, 'index' => true]);
             if (isset($values['sectionId'])) {

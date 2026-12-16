@@ -16,6 +16,8 @@ export type TaskPlacement = {
   key?: string
 }
 export type TaskReference = { id: number; name: string; placements: TaskPlacement[]; archivedAt?: string }
+export type TaskRelationType = 'blocks' | 'waits_for' | 'related'
+export type TaskRelation = { id: string; type: TaskRelationType; task: TaskReference }
 export type TaskDetails = TaskReference & {
   description: string
   deleteConfirmation?: string
@@ -42,9 +44,10 @@ export type TaskHistoryValues = {
   position?: number
   index?: number
   field?: TaskField
+  relationType?: TaskRelationType
 }
 export type TaskHistoryEvent = {
-  operation: 'created' | 'updated' | 'moved' | 'placement_added' | 'placement_removed' | 'archived' | 'restored' | 'subtask_created' | 'subtask_linked' | 'subtask_unlinked'
+  operation: 'created' | 'updated' | 'moved' | 'placement_added' | 'placement_removed' | 'archived' | 'restored' | 'subtask_created' | 'subtask_linked' | 'subtask_unlinked' | 'relation_added' | 'relation_removed'
   relatedTask?: Pick<TaskReference, 'id' | 'name'>
   author: { id: number; login: string | null }
   createdAt: string
@@ -191,6 +194,23 @@ export function getTaskById(taskId: string, signal: AbortSignal): Promise<TaskDe
 
 export function createSubtask(taskId: number, fields: ProjectFields, accountId: number): Promise<{ id: number }> {
   return writeProject('/api/tasks/' + taskId + '/subtasks', 'POST', fields, accountId)
+}
+
+export function listTaskRelations(taskId: number, signal: AbortSignal): Promise<TaskRelation[]> {
+  return fetch('/api/tasks/' + taskId + '/relations', { signal }).then(json<TaskRelation[]>)
+}
+
+export function findTaskRelationCandidates(taskId: number, query: string, signal: AbortSignal): Promise<TaskReference[]> {
+  return fetch('/api/tasks/' + taskId + '/relations/candidates?query=' + encodeURIComponent(query), { signal })
+    .then(json<TaskReference[]>)
+}
+
+export function addTaskRelation(taskId: number, targetId: number, type: TaskRelationType, accountId: number): Promise<TaskRelation> {
+  return writeProject('/api/tasks/' + taskId + '/relations', 'POST', { taskId: targetId, type }, accountId)
+}
+
+export function removeTaskRelation(taskId: number, relationId: string, accountId: number): Promise<{ id: string }> {
+  return writeProject('/api/tasks/' + taskId + '/relations/' + relationId, 'DELETE', undefined, accountId)
 }
 
 export function findSubtaskCandidates(taskId: number, query: string, signal: AbortSignal): Promise<SubtaskCandidate[]> {

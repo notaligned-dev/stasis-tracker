@@ -2,6 +2,7 @@
 import { nextTick, onBeforeUnmount, ref, watch } from 'vue'
 import { listTaskHistory, ProjectRequestError, type TaskHistoryEvent, type TaskHistoryValues } from './projectApi'
 import { fieldDisplayValue } from './taskFieldDisplay'
+import { taskRelationLabels } from './taskRelationLabels'
 
 const props = defineProps<{ taskId: number; revision?: number }>()
 const emit = defineEmits<{ unauthenticated: [] }>()
@@ -70,6 +71,8 @@ function sameColumn(event: TaskHistoryEvent): boolean {
 
 function title(event: TaskHistoryEvent): string {
   switch (event.operation) {
+    case 'relation_added': return 'Добавлена связь'
+    case 'relation_removed': return 'Снята связь'
     case 'subtask_created': return 'Создание подзадачи'
     case 'subtask_linked': return 'Добавлена подзадача'
     case 'subtask_unlinked': return 'Подзадача отсоединена'
@@ -98,6 +101,11 @@ function placement(values: TaskHistoryValues, withColumn = true): string {
   return [column, position(values)].filter(Boolean).join(' · ')
 }
 
+function relationLabel(event: TaskHistoryEvent): string {
+  const type = event.newValues?.relationType ?? event.oldValues?.relationType
+  return type ? taskRelationLabels[type] : ''
+}
+
 const labels = { name: 'Название', description: 'Описание' }
 const fields = ['name', 'description'] as const
 const hasBothFields = (event: TaskHistoryEvent) =>
@@ -119,6 +127,7 @@ onBeforeUnmount(() => request?.abort())
       <ol ref="list" aria-label="Лента истории" tabindex="-1">
         <li v-for="(event, index) in events" :key="index" class="history-event" tabindex="-1">
           <h3>{{ title(event) }}</h3>
+          <span v-if="relationLabel(event)" class="history-relation-type">{{ relationLabel(event) }}</span>
           <a v-if="event.relatedTask" :href="'/tasks/' + event.relatedTask.id">ID {{ event.relatedTask.id }} · {{ event.relatedTask.name }}</a>
           <div class="history-meta">
             <span>{{ event.author.login ?? 'Пользователь #' + event.author.id }}</span>
@@ -166,6 +175,7 @@ onBeforeUnmount(() => request?.abort())
 </template>
 
 <style scoped>
+.history-relation-type { margin-inline-end: .35rem; }
 .history {
   min-width: 0;
   padding-block: 0.6rem 0.35rem;
