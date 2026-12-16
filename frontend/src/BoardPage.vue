@@ -8,6 +8,9 @@ import TaskActionMenu, { type TaskMenuAction } from './TaskActionMenu.vue'
 import TaskParentLink from './TaskParentLink.vue'
 import TaskRelatedPanel from './TaskRelatedPanel.vue'
 import TaskRelationships from './TaskRelationships.vue'
+import TaskCompletionButton from './TaskCompletionButton.vue'
+import TaskCompletionNotice from './TaskCompletionNotice.vue'
+import { useTaskCompletion } from './taskCompletionWrites'
 import TaskPanel from './TaskPanel.vue'
 import TaskArchiveDialog from './TaskArchiveDialog.vue'
 import TaskDiscussionTabs from './TaskDiscussionTabs.vue'
@@ -35,7 +38,7 @@ const emit = defineEmits<{ unauthenticated: []; 'session-changed': [] }>()
 const project = ref<Project | null>(null)
 const board = ref<ProjectBoard | null>(null)
 const selection = useBoardSelection(props.projectId, props.userId, handleViewError)
-const { layout: view, query, filters, sort, saved, localFields, config, temporary, hasCriteria, results, busy, error: selectionError } = selection
+const { layout: view, query, filters, sort, saved, localFields, config, temporary, hasCriteria, results, busy, opening, error: selectionError } = selection
 const viewTools = useTemplateRef('viewTools')
 const canManage = computed(() => project.value?.ownerId === props.userId)
 const fieldDisplay = computed(() => board.value?.fieldDisplay)
@@ -47,10 +50,10 @@ const listFieldKeys = computed(() => {
 })
 const currentFieldKeys = computed(() => view.value === 'board' ? boardFieldKeys.value : listFieldKeys.value)
 const fieldPickerKeys = computed(() => currentFieldKeys.value ?? fieldDisplay.value?.definitions.map(field => field.key) ?? [])
-const visibleSections = computed(() => results.value?.sections ?? board.value?.sections ?? [])
+const visibleSections = computed(() => (temporary.value ? results.value?.sections : board.value?.sections) ?? [])
 const matchingCount = computed(() => visibleSections.value.reduce((sum, section) => sum + section.tasks.length, 0))
-const showEmptySelection = computed(() => !!results.value && hasCriteria.value && matchingCount.value === 0)
-const showMatchingTasks = computed(() => !busy.value && (!temporary.value || !!results.value))
+const showEmptySelection = computed(() => !opening.value && !!results.value && hasCriteria.value && matchingCount.value === 0)
+const showMatchingTasks = computed(() => !opening.value && (temporary.value ? !!results.value : !busy.value))
 const selectionChanged = computed(() => {
   const original = saved.value?.config
   if (!original) return false
@@ -82,6 +85,7 @@ const taskFieldWrites = useTaskFieldWrites(props.userId, acceptFieldWrite, failu
   if (failure.code === 'session_changed') emit('session-changed')
   else emit('unauthenticated')
 })
+const completion = useTaskCompletion(props.userId, handleViewError, selection.revalidate)
 const pending = ref(false)
 const inlineError = ref('')
 const taskError = ref('')
@@ -712,7 +716,7 @@ onMounted(() => {
             </button>
 
             <TaskCard v-for="task in section.tasks" :key="task.id" :task="task" :project-id="board.projectId" :disabled="pending"
-              :field-keys="boardFieldKeys"
+              :field-keys="boardFieldKeys" :completion="completion"
               :selected="activeTask?.task.id === task.id"
               :class="{ 'drop-before': dropTarget?.beforeTaskId === task.id }"
               :draggable="sort === 'manual' && !pending && !inlineEditing" :show-grip="sort === 'manual'"
@@ -728,7 +732,7 @@ onMounted(() => {
         </div>
         <div id="project-task-list" v-show="showMatchingTasks && !showEmptySelection && view === 'list'">
           <TaskList v-if="view === 'list'" :sections="visibleSections" :project-id="board.projectId" :selected-id="activeTask?.task.id" :task-order="results?.taskOrder"
-            :field-keys="listFieldKeys ?? undefined"
+            :field-keys="listFieldKeys ?? undefined" :completion="completion"
             :disabled="pending" @open="(taskId) => openTask({ kind: 'view-task', taskId }, 'task-title-' + taskId)"
             @action="(kind, taskId) => openTask({ kind, taskId }, 'task-actions-' + taskId)" />
         </div>
@@ -736,7 +740,7 @@ onMounted(() => {
     </section>
     <TaskRelatedPanel v-if="relatedId !== undefined && taskAction" id="task-panel" class="board-task-panel"
       :key="relatedId" :task-id="relatedId" :project-id="projectId" :account-id="userId"
-      @navigate="navigateRelationship" @changed="relationshipsChanged" @dismiss="closeTask"
+      :completion="completion" @navigate="navigateRelationship" @changed="relationshipsChanged" @dismiss="closeTask"
       @unauthenticated="emit('unauthenticated')" @session-changed="emit('session-changed')" />
     <TaskPanel v-else-if="activeTask && taskAction && board && !loadError" id="task-panel" class="board-task-panel"
       :class="{ 'has-custom-task-fields': activeTask.task.fields?.some(field => field.key !== 'deadline') }"
@@ -747,6 +751,12 @@ onMounted(() => {
       <template v-if="relationshipDetails?.parent && taskAction.kind === 'view-task' && !editorInitial" #relationship>
         <TaskParentLink :task="relationshipDetails" :project-id="projectId" in-panel @navigate="navigateRelationship" />
       </template>
+      <template v-if="taskAction.kind === 'view-task' && !editorInitial" #completion>
+        <TaskCompletionButton :task="activeTask.task" :completion="completion" source="panel" :disabled="pending" />
+      </template>
+      <template v-if="taskAction.kind === 'view-task' && !editorInitial" #completion-problem>
+        <TaskCompletionNotice :task-id="activeTask.task.id" :completion="completion" source="panel" />
+      </template>
       <template v-if="taskAction.kind === 'view-task' && !editorInitial" #actions>
         <TaskActionMenu id-prefix="panel-task" :task-id="activeTask.task.id" :task-name="activeTask.task.name" :disabled="pending"
           @select="kind => openTask({ kind, taskId: activeTask!.task.id }, 'panel-task-actions-' + activeTask!.task.id)" />
@@ -756,7 +766,7 @@ onMounted(() => {
           title="Редактирование задачи" submit-label="Сохранить задачу" :initial="editorInitial" :draft="editorDraft" task pane
           :pending="pending" :error="taskError" @draft="updateDraft(activeTask.task.id, $event)"
           @submit="editTask(activeTask.task, $event)" @cancel="cancelTaskEdit(activeTask.task.id)" />
-        <TaskDiscussionTabs v-else in-panel :task-id="activeTask.task.id" :account-id="userId" :history-revision="historyRevision"
+        <TaskDiscussionTabs v-else in-panel :task-id="activeTask.task.id" :account-id="userId" :history-revision="historyRevision + completion.revision(activeTask.task.id)"
           @unauthenticated="emit('unauthenticated')">
           <p v-if="activeTask.task.description" class="full-description" tabindex="0">{{ activeTask.task.description }}</p>
           <p v-else class="empty-description">Описание пока не добавлено.</p>
@@ -764,7 +774,7 @@ onMounted(() => {
             :write="taskFieldWrites.states.get(activeTask.task.id)"
             @values="updateFieldValues" @save="taskFieldWrites.save" @unauthenticated="emit('unauthenticated')" />
           <TaskRelationships v-if="relationshipDetails" :task="relationshipDetails" :account-id="userId" :project-id="projectId" in-panel :focus-relation="typeof returnFocusId === 'string' ? returnFocusId : undefined"
-            @navigate="navigateRelationship" @changed="relationshipsChanged"
+            :completion="completion" @navigate="navigateRelationship" @changed="relationshipsChanged"
             @unauthenticated="emit('unauthenticated')" @session-changed="emit('session-changed')" />
           <p v-if="taskError" class="message" role="alert">{{ taskError }}</p>
         </TaskDiscussionTabs>

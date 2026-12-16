@@ -48,7 +48,8 @@ final class ApiClient
 
         $status = curl_getinfo($request, CURLINFO_RESPONSE_CODE);
         if ($expectedStatus !== $status) {
-            $message = match (json_decode($body)->error ?? null) {
+            $failure = json_decode($body);
+            $message = match ($failure->error ?? null) {
                 'project_code_taken' => 'Этот код проекта уже занят.',
                 'invalid_project_code' => 'Код должен начинаться с латинской буквы и содержать до 8 латинских букв или цифр.',
                 'project_section_name_taken' => 'У вас уже есть раздел с таким названием.',
@@ -63,6 +64,7 @@ final class ApiClient
                 'subtask_placement_required' => 'Перед отсоединением внутренней подзадачи укажите --project и --section.',
                 'subtask_unavailable' => 'Связь или действие недоступны. Проверьте текущее состояние задач.',
                 'relation_unavailable' => 'Связь недоступна. Выберите другой тип или задачу.',
+                'completion_blocked' => $this->completionError($failure->blockers ?? []),
                 'invalid_relation' => 'Проверьте параметры связи.',
                 'task_action_unavailable' => 'Не удалось выполнить действие. Проверьте текущее состояние задачи и попробуйте ещё раз.',
                 default => sprintf('API вернул HTTP %d.', $status),
@@ -75,6 +77,18 @@ final class ApiClient
         } catch (JsonException) {
             throw new RuntimeException('API вернул JSON в неожиданном формате.');
         }
+    }
+
+    private function completionError(mixed $blockers): string
+    {
+        $references = [];
+        foreach (is_array($blockers) ? $blockers : [] as $task) {
+            if (is_int($task->id ?? null) && is_string($task->name ?? null)) {
+                $references[] = ($task->key ?? 'ID '.$task->id).' '.$task->name;
+            }
+        }
+
+        return 'Сначала должны быть выполнены зависимости.'.($references ? ' '.implode(', ', $references) : '');
     }
 
     private function isApiUrl(string $url): bool

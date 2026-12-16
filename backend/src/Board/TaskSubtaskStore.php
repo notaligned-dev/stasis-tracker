@@ -31,10 +31,39 @@ final class TaskSubtaskStore
         );
     }
 
+    public function lockEditableTasks(array $taskIds, int $accountId): bool
+    {
+        $scope = array_merge($taskIds, $this->connection->fetchFirstColumn(
+            'SELECT parent_id FROM task_subtask WHERE child_id IN (?)',
+            [$taskIds], [ArrayParameterType::INTEGER],
+        ));
+        $this->lockTasks($scope);
+        $projects = $this->connection->fetchFirstColumn(<<<'SQL'
+            SELECT id FROM project
+            WHERE EXISTS (SELECT 1 FROM task_placement p WHERE p.project_id = project.id AND p.task_id IN (?))
+            ORDER BY id FOR SHARE
+            SQL, [$scope], [ArrayParameterType::INTEGER]);
+        if ($projects) {
+            $this->connection->fetchFirstColumn(
+                'SELECT project_id FROM project_member WHERE project_id IN (?) AND user_id = ? ORDER BY project_id FOR KEY SHARE',
+                [$projects, $accountId], [ArrayParameterType::INTEGER],
+            );
+        }
+
+        // Re-evaluate in a new snapshot after all locks, including a concurrent member removal.
+        foreach (array_unique($taskIds) as $taskId) {
+            if (null === $this->editableTask($taskId, $accountId)) {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
     public function editableTask(int $taskId, int $accountId): ?array
     {
         return $this->connection->fetchAssociative(TaskVisibility::CTE.<<<'SQL'
-            SELECT task.id, task.name, task.description
+            SELECT task.id, task.name, task.description, task.completed
             FROM visible_task
             JOIN task ON task.id = visible_task.task_id AND task.archived_at IS NULL
             SQL, TaskVisibility::parameters($taskId, $accountId)) ?: null;
@@ -93,7 +122,7 @@ final class TaskSubtaskStore
                 SELECT link.child_id, link.parent_id, 'parent'
                 FROM task_subtask link WHERE link.child_id IN (:ids)
             )
-            SELECT links.anchor, links.direction, task.id, task.name, task.archived_at,
+            SELECT links.anchor, links.direction, task.id, task.name, task.archived_at, task.completed,
                    placement.project_id, placement.project_name, placement.code,
                    section.id AS section_id, section.name AS section_name, placement.position
             FROM links
@@ -111,7 +140,8 @@ final class TaskSubtaskStore
             $reference = &$items[(int) $row['anchor']][$row['direction']][(int) $row['id']];
             $reference ??= [
                 'id' => (int) $row['id'], 'name' => $row['name'], 'placements' => [],
-            ] + (null === $row['archived_at'] ? [] : ['archivedAt' => TaskArchiveStore::archiveDate($row['archived_at'])]);
+            ] + ($row['completed'] ? ['completed' => true] : [])
+                + (null === $row['archived_at'] ? [] : ['archivedAt' => TaskArchiveStore::archiveDate($row['archived_at'])]);
             if (null !== $row['project_id']) {
                 $reference['placements'][] = TaskLookup::placement($row, (int) $row['id']);
             }

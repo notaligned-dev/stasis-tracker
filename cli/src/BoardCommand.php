@@ -24,6 +24,8 @@ final class BoardCommand extends ApiCommand
         'tasks:move' => 'Переместить карточку на доске проекта',
         'tasks:unplace' => 'Убрать размещение задачи с доски проекта',
         'tasks:archive' => 'Перенести задачу целиком в архив',
+        'tasks:complete' => 'Отметить задачу выполненной',
+        'tasks:reopen' => 'Вернуть задачу в работу',
         'tasks:restore' => 'Вернуть архивную задачу в прежние колонки',
     ];
 
@@ -31,7 +33,7 @@ final class BoardCommand extends ApiCommand
     {
         parent::__construct($action, $api);
         $this->setDescription(self::ACTIONS[$action]);
-        if (in_array($action, ['tasks:archive', 'tasks:restore'], true)) {
+        if (in_array($action, ['tasks:archive', 'tasks:restore', 'tasks:complete', 'tasks:reopen'], true)) {
             $this->addArgument('task-id', InputArgument::REQUIRED, 'Числовой ID задачи');
 
             return;
@@ -89,6 +91,16 @@ final class BoardCommand extends ApiCommand
             return $this->taskReference($this->api->request('tasks:archive' === $this->action ? 'POST' : 'DELETE',
                 '/tasks/'.$taskId.'/archive'), $taskId);
         }
+        if (in_array($this->action, ['tasks:complete', 'tasks:reopen'], true)) {
+            $taskId = $this->argumentId($input, 'task-id', 'задачи');
+            $completed = 'tasks:complete' === $this->action;
+            $data = $this->api->request('PUT', '/tasks/'.$taskId.'/completion', 200, ['completed' => $completed]);
+            if (($data->completed ?? null) !== $completed) {
+                throw new RuntimeException('API вернул JSON в неожиданном формате.');
+            }
+
+            return $this->taskReference($data, $taskId) + ['completed' => $completed];
+        }
         $path = '/projects/'.$this->argumentId($input, 'project-id', 'проекта');
         $sections = $path.'/sections';
         $tasks = $path.'/tasks';
@@ -119,6 +131,9 @@ final class BoardCommand extends ApiCommand
 
     protected function format(array $data): string
     {
+        if (in_array($this->action, ['tasks:complete', 'tasks:reopen'], true)) {
+            return ($data['completed'] ? 'Задача выполнена' : 'Задача возвращена в работу').' (ID '.$data['id'].')';
+        }
         if ('tasks:unplace' === $this->action) {
             return 'Размещение задачи убрано (ID '.$data['id'].')';
         }
@@ -127,7 +142,7 @@ final class BoardCommand extends ApiCommand
 
             return $label.' (ID '.$data['id'].')';
         }
-        $title = static fn (array $item): string => sprintf('%s (%s)', $item['name'], $item['key'] ?? 'ID '.$item['id']);
+        $title = static fn (array $item): string => sprintf('%s (%s)', $item['name'], $item['key'] ?? 'ID '.$item['id']).(!empty($item['completed']) ? ' · Выполнена' : '');
         if ('projects:archived-tasks' === $this->action) {
             return implode(PHP_EOL, ['Архив задач проекта «'.$data['projectName'].'»', ...array_map(
                 static fn (array $task): string => $title($task).' / '.$task['sectionName'].' / '.$task['archivedAt'], $data['tasks'],
@@ -212,6 +227,7 @@ final class BoardCommand extends ApiCommand
         }
 
         return $identity + ['description' => $data->description, 'placements' => $placements]
+            + (!empty($data->completed) ? ['completed' => true] : [])
             + (is_string($data->archivedAt ?? null) ? ['archivedAt' => $data->archivedAt] : [])
             + (isset($data->parent) ? ['parent' => $this->relatedTask($data->parent)] : [])
             + (isset($data->subtasks) ? ['subtasks' => array_map($this->relatedTask(...), $data->subtasks)] : []);
@@ -220,6 +236,7 @@ final class BoardCommand extends ApiCommand
     private function relatedTask(object $item): array
     {
         return $this->section($item) + ['placements' => array_map(static fn (object $p): array => (array) $p, $item->placements)]
+            + (!empty($item->completed) ? ['completed' => true] : [])
             + (isset($item->archivedAt) ? ['archivedAt' => $item->archivedAt] : []);
     }
 
@@ -345,7 +362,8 @@ final class BoardCommand extends ApiCommand
             throw new RuntimeException('API вернул JSON в неожиданном формате.');
         }
 
-        return $identity + ['description' => $data->description] + $this->placementFields($data);
+        return $identity + ['description' => $data->description] + $this->placementFields($data)
+            + (!empty($data->completed) ? ['completed' => true] : []);
     }
 
     private function placementFields(object $data, ?string $sectionName = null): array

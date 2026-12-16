@@ -5,7 +5,7 @@ param(
     [string]$Login = 'board-owner',
     [string]$BrowserChannel,
     [string]$ArtifactPath,
-    [ValidateSet('Board', 'Placement', 'Order', 'Lookup', 'Subtasks', 'Relations')]
+    [ValidateSet('Board', 'Placement', 'Order', 'Lookup', 'Subtasks', 'Relations', 'Completion')]
     [string]$Stand = 'Board'
 )
 
@@ -13,6 +13,7 @@ $ErrorActionPreference = 'Stop'
 $isTest = $Action -eq 'Test'
 $standPrefix = switch ($Stand) {
     'Relations' { 'stasis-relations' }
+    'Completion' { 'stasis-completion' }
     'Subtasks' { 'stasis-subtasks' }
     'Lookup' { 'stasis-lookup' }
     'Order' { 'stasis-order' }
@@ -21,6 +22,7 @@ $standPrefix = switch ($Stand) {
 }
 $reviewPort = switch ($Stand) {
     'Relations' { '8097' }
+    'Completion' { '8098' }
     'Subtasks' { '8096' }
     'Lookup' { '8091' }
     'Order' { '8090' }
@@ -145,6 +147,7 @@ try {
         $playwright = @()
         if ($Stand -eq 'Subtasks') { $playwright = @('--', 'subtasks.e2e.ts', '--workers=1') }
         if ($Stand -eq 'Relations') { $playwright = @('--', 'relations.e2e.ts', '--workers=1') }
+        if ($Stand -eq 'Completion') { $playwright = @('--', 'completion.e2e.ts', '--workers=1') }
         & npm --prefix frontend run test:e2e @playwright
         if ($LASTEXITCODE -ne 0) {
             throw 'The board end-to-end test failed.'

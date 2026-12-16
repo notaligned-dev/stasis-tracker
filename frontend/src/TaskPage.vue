@@ -4,6 +4,9 @@ import { getTaskById, editTaskById, ProjectRequestError, restoreTask, type Proje
 import TaskParentLink from './TaskParentLink.vue'
 import BoardEditor from './BoardEditor.vue'
 import TaskRelationships from './TaskRelationships.vue'
+import TaskCompletionButton from './TaskCompletionButton.vue'
+import TaskCompletionNotice from './TaskCompletionNotice.vue'
+import { useTaskCompletion } from './taskCompletionWrites'
 import TaskActionMenu from './TaskActionMenu.vue'
 import TaskCopyActions from './TaskCopyActions.vue'
 import TaskDeleteDialog from './TaskDeleteDialog.vue'
@@ -32,6 +35,10 @@ const fieldWrites = useTaskFieldWrites(props.accountId, (taskId, fields) => {
   acceptFields(taskId, fields)
   historyRevision.value++
 }, failure => {
+  if (failure.code === 'session_changed') emit('session-changed')
+  else emit('unauthenticated')
+})
+const completion = useTaskCompletion(props.accountId, failure => {
   if (failure.code === 'session_changed') emit('session-changed')
   else emit('unauthenticated')
 })
@@ -168,10 +175,18 @@ onBeforeUnmount(() => controller.abort())
     <template v-else-if="task">
       <header>
         <TaskParentLink v-if="task.parent" class="direct-parent" :task="task" :project-id="archiveProjectId" />
+        <div class="task-page-meta">
         <p class="task-id">{{ task.archivedAt ? origin?.key ?? 'ID ' + task.id : 'ID ' + task.id }}
           <span v-if="task.archivedAt" class="tag archive-tag">В архиве</span>
+          <span v-if="task.archivedAt" class="archived-completion">
+            <span class="archived-mark" :class="{ 'is-completed': completion.isCompleted(task) }" aria-hidden="true">{{ completion.isCompleted(task) ? '✓' : '' }}</span>
+            {{ completion.isCompleted(task) ? 'Выполнена' : 'Не выполнена' }}
+          </span>
         </p>
+        <TaskCompletionButton v-if="!task.archivedAt && !editing" :task="task" :completion="completion" source="page" />
+        </div>
         <h2>{{ task.name }}</h2>
+        <TaskCompletionNotice v-if="!task.archivedAt && !editing" :task-id="task.id" :completion="completion" source="page" />
       </header>
       <BoardEditor v-if="editing" title="Редактирование задачи" submit-label="Сохранить задачу"
         :initial="task" task :pending="saving" :error="editError" @cancel="editing = false" @submit="saveTask" />
@@ -183,12 +198,12 @@ onBeforeUnmount(() => controller.abort())
       <TaskFieldValues :task-id="task.id" :initial="taskFields" :write="fieldWrites.states.get(task.id)" :read-only="!!task.archivedAt"
         @values="acceptFields" @save="fieldWrites.save" @unauthenticated="emit('unauthenticated')" />
       <TaskRelationships :task="task" :account-id="accountId" :project-id="archiveProjectId"
-        @changed="relationshipsChanged" @unauthenticated="emit('unauthenticated')" @session-changed="emit('session-changed')" />
+        :completion="completion" @changed="relationshipsChanged" @unauthenticated="emit('unauthenticated')" @session-changed="emit('session-changed')" />
       <footer v-if="!task.archivedAt">
         <button class="button button-primary direct-edit" type="button" @click="editError = ''; editing = true">Редактировать</button>
         <TaskCopyActions :task-id="task.id" />
       </footer>
-      <TaskDiscussionTabs class="page-discussion" :task-id="task.id" :account-id="accountId" :history-revision="historyRevision" :read-only="!!task.archivedAt"
+      <TaskDiscussionTabs class="page-discussion" :task-id="task.id" :account-id="accountId" :history-revision="historyRevision + completion.revision(task.id)" :read-only="!!task.archivedAt"
         @unauthenticated="emit('unauthenticated')" />
       <div v-if="task.archivedAt && origin" class="archive-restore">
         <button class="button button-primary" type="button" :disabled="restoring" @click="restore">
@@ -229,6 +244,11 @@ onBeforeUnmount(() => controller.abort())
   font-size: 0.875rem;
 }
 
+.task-page-meta { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: .5rem; margin-block-end: .6rem; }
+.task-page-meta .task-id { margin: 0; }
+.archived-completion { display: inline-flex; gap: .3rem; align-items: center; margin-inline-start: .45rem; }
+.archived-mark { display: inline-grid; place-items: center; border: 1px solid var(--color-completion-outline); border-radius: 50%; width: .9rem; height: .9rem; line-height: 1; }
+.archived-mark.is-completed { color: var(--color-completion-check-ink); background: var(--color-completion-check); border-color: transparent; }
 .task-page h2 {
   margin: 0;
   font-size: clamp(1.7rem, 3vw, 2.25rem);

@@ -1,12 +1,15 @@
 <script setup lang="ts">
 import { computed } from 'vue'
+import TaskCompletionButton from './TaskCompletionButton.vue'
+import TaskCompletionNotice from './TaskCompletionNotice.vue'
+import type { TaskCompletionWrites } from './taskCompletionWrites'
 import TaskActionMenu, { type TaskMenuAction } from './TaskActionMenu.vue'
 import TaskRelationshipBadge from './TaskRelationshipBadge.vue'
 import TaskFieldPreview from './TaskFieldPreview.vue'
 import type { BoardSection, BoardTask } from './projectApi'
 import { fieldDisplayValue, orderedFilledFields } from './taskFieldDisplay'
 
-const props = defineProps<{ sections: BoardSection[]; projectId?: number; selectedId?: number; disabled: boolean; fieldKeys?: readonly string[]; taskOrder?: number[] }>()
+const props = defineProps<{ sections: BoardSection[]; projectId?: number; selectedId?: number; disabled: boolean; fieldKeys?: readonly string[]; taskOrder?: number[]; completion?: TaskCompletionWrites }>()
 const emit = defineEmits<{ open: [taskId: number]; action: [action: TaskMenuAction, taskId: number] }>()
 
 const rows = computed(() => {
@@ -41,14 +44,17 @@ function deadlineValue(task: BoardTask) {
     <div role="rowgroup">
       <div v-for="{ task, sectionName, deadline, fields } in rows" :key="task.id" class="task-list-row"
         :class="{ 'selected-row': task.id === selectedId, 'clickable-row': !disabled,
-          'with-deadline': deadline, 'with-field-preview': fields.length }"
+          'completed-row': completion?.isCompleted(task) ?? task.completed, 'with-deadline': deadline, 'with-field-preview': fields.length }"
         role="row" @click="!disabled && emit('open', task.id)">
         <span class="task-list-key" role="cell">{{ task.key ?? 'ID ' + task.id }}</span>
         <div class="task-list-name" role="cell">
+          <div class="task-list-title-group">
+          <TaskCompletionButton v-if="completion" :task="task" :completion="completion" source="list" short :disabled="disabled" />
           <button :id="'list-task-title-' + task.id" class="task-list-title" type="button" :disabled="disabled"
             :aria-expanded="task.id === selectedId" :aria-controls="task.id === selectedId ? 'task-panel' : undefined">
             {{ task.name }}
           </button>
+          </div>
           <TaskRelationshipBadge class="list-relationship" :task="task" :project-id="projectId" />
           <TaskFieldPreview :fields="fields" class="task-list-fields" />
         </div>
@@ -63,6 +69,7 @@ function deadlineValue(task: BoardTask) {
           <TaskActionMenu id-prefix="list-task" :task-id="task.id" :task-name="task.name" :disabled="disabled"
             @select="emit('action', $event, task.id)" />
         </div>
+        <TaskCompletionNotice v-if="completion" class="list-completion-notice" :task-id="task.id" :completion="completion" source="list" @click.stop />
       </div>
     </div>
   </div>
@@ -70,6 +77,10 @@ function deadlineValue(task: BoardTask) {
 </template>
 
 <style scoped>
+.task-list-title-group { display: flex; align-items: flex-start; gap: .25rem; min-width: 0; }
+.completed-row { background: var(--color-completed-surface); }
+.completed-row .task-list-title { color: var(--color-completed-title); }
+.list-completion-notice { grid-column: 1 / -1; }
 .list-relationship { display: flex; margin: .2rem 0; }
 .task-list {
   --list-columns: 5rem minmax(0, 1fr) 6.4rem clamp(6rem, 12vw, 11rem) 2.25rem;
@@ -213,6 +224,7 @@ function deadlineValue(task: BoardTask) {
   }
 
   .task-list-name { display: contents; }
+  .task-list-title-group { grid-area: name; align-items: center; }
   .task-list-key { grid-area: key; }
   .task-list-column { grid-area: section; }
   .task-list-actions { grid-area: actions; align-self: start; }

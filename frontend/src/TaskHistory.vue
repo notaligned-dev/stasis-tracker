@@ -71,6 +71,7 @@ function sameColumn(event: TaskHistoryEvent): boolean {
 
 function title(event: TaskHistoryEvent): string {
   switch (event.operation) {
+    case 'completion_changed': return event.newValues?.completed ? 'Задача выполнена' : 'Задача возвращена в работу'
     case 'relation_added': return 'Добавлена связь'
     case 'relation_removed': return 'Снята связь'
     case 'subtask_created': return 'Создание подзадачи'

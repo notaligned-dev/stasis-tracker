@@ -16,20 +16,22 @@ onMounted(() => {
 <template>
   <aside ref="panel" class="task-panel" :class="{ 'with-tabs': tabbed }" :aria-labelledby="titleId" @keydown.esc.stop="emit('dismiss')">
     <header class="panel-header">
-      <div>
+      <div class="panel-top">
         <p class="panel-meta"><span>{{ taskReference }}</span><span v-if="section" class="tag">{{ section }}</span></p>
-        <h3 :id="titleId" ref="heading" tabindex="-1" :title="title">{{ title }}</h3>
-        <p v-if="title !== taskName" class="panel-task">{{ taskName }}</p>
-        <slot name="relationship" />
-      </div>
-      <div class="panel-actions">
+        <div class="panel-actions">
+      <slot name="completion" />
       <slot name="actions" />
       <button class="icon-button" type="button" aria-label="Закрыть" :disabled="pending" @click="emit('dismiss')">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true">
           <path d="m6 6 12 12M18 6 6 18" />
         </svg>
       </button>
+        </div>
       </div>
+      <h3 :id="titleId" ref="heading" tabindex="-1" :title="title">{{ title }}</h3>
+      <p v-if="title !== taskName" class="panel-task">{{ taskName }}</p>
+      <slot name="relationship" />
+      <slot name="completion-problem" />
     </header>
     <div class="panel-content" :class="{ 'flush-content': editing || tabbed }">
       <slot />
@@ -55,15 +57,16 @@ onMounted(() => {
   padding: var(--panel-gutter);
 }
 
-.panel-header {
+.panel-header { border-bottom: 1px solid var(--color-border); }
+
+.panel-top {
   display: flex;
   justify-content: space-between;
   align-items: flex-start;
-  gap: 0.6rem;
-  border-bottom: 1px solid var(--color-border);
+  gap: 0.25rem 0.6rem;
 }
 
-.panel-header > div {
+.panel-top > p {
   min-width: 0;
 }
 .panel-actions { display: flex; flex: none; align-items: flex-start; gap: .35rem; }

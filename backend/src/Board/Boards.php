@@ -25,7 +25,7 @@ final class Boards
     public function read(int $projectId): array
     {
         $rows = $this->connection->fetchAllAssociative(
-            'SELECT section.id AS section_id, section.name AS section_name, task.id, task.name, task.description, placement.position
+            'SELECT section.id AS section_id, section.name AS section_name, task.id, task.name, task.description, task.completed, placement.position
              FROM board_section AS section
              LEFT JOIN task_placement AS placement ON placement.project_id = section.project_id AND placement.section_id = section.id
              LEFT JOIN task ON task.id = placement.task_id AND task.archived_at IS NULL
@@ -49,7 +49,7 @@ final class Boards
     {
         return $this->connection->fetchAllAssociative(
             TaskVisibility::CTE.<<<'SQL'
-             SELECT task.name, task.description, task.archived_at, placement.project_id, placement.project_name,
+             SELECT task.name, task.description, task.archived_at, task.completed, placement.project_id, placement.project_name,
                     placement.code, section.id AS section_id, section.name AS section_name, placement.position,
                     CASE WHEN task.archived_at IS NOT NULL AND placement.project_id IS NOT NULL AND NOT EXISTS (
                         SELECT 1 FROM task_placement other
@@ -240,7 +240,7 @@ final class Boards
     public function findTask(int $projectId, int $taskId): ?array
     {
         $row = $this->connection->fetchAssociative(
-            'SELECT task.id, task.name, task.description, placement.section_id, placement.position
+            'SELECT task.id, task.name, task.description, task.completed, placement.section_id, placement.position
              FROM task_placement AS placement JOIN task ON task.id = placement.task_id
              WHERE placement.project_id = ? AND placement.task_id = ? AND task.archived_at IS NULL',
             [$projectId, $taskId],
@@ -375,6 +375,6 @@ final class Boards
             'description' => $row['description'],
             'sectionId' => (int) $row['section_id'],
             'position' => (int) $row['position'],
-        ];
+        ] + (!empty($row['completed']) ? ['completed' => true] : []);
     }
 }

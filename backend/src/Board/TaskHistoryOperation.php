@@ -6,6 +6,7 @@ enum TaskHistoryOperation: string
 {
     case Created = 'created';
     case Updated = 'updated';
+    case CompletionChanged = 'completion_changed';
     case Moved = 'moved';
     case PlacementAdded = 'placement_added';
     case PlacementRemoved = 'placement_removed';

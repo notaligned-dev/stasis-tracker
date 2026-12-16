@@ -7,10 +7,13 @@ import TaskFieldValues from './TaskFieldValues.vue'
 import TaskParentLink from './TaskParentLink.vue'
 import TaskPanel from './TaskPanel.vue'
 import TaskRelationships from './TaskRelationships.vue'
+import TaskCompletionButton from './TaskCompletionButton.vue'
+import TaskCompletionNotice from './TaskCompletionNotice.vue'
+import type { TaskCompletionWrites } from './taskCompletionWrites'
 import { editTaskById, getTaskById, ProjectRequestError, type ProjectFields, type TaskDetails } from './projectApi'
 import { useTaskFieldWrites } from './taskFieldWrites'
 
-const props = defineProps<{ taskId: number; projectId: string; accountId: number }>()
+const props = defineProps<{ taskId: number; projectId: string; accountId: number; completion: TaskCompletionWrites }>()
 const emit = defineEmits<{
   dismiss: []; navigate: [id: number, returnFocus?: number | string]; changed: []; unauthenticated: []; 'session-changed': []
 }>()
@@ -76,18 +79,24 @@ onBeforeUnmount(() => controller.abort())
     :task-reference="placement?.key ?? 'ID ' + taskId"
     :section="task?.archivedAt ? 'В архиве' : (placement?.sectionName ?? (task ? 'Только у родителя' : ''))"
     :pending="pending" :editing="editing" :tabbed="!!task && !editing" @dismiss="!pending && emit('dismiss')">
+    <template v-if="task && !task.archivedAt && !editing" #completion>
+      <TaskCompletionButton :task="task" :completion="completion" source="related-panel" :disabled="pending" />
+    </template>
+    <template v-if="task && !task.archivedAt && !editing" #completion-problem>
+      <TaskCompletionNotice :task-id="task.id" :completion="completion" source="related-panel" />
+    </template>
     <template v-if="task?.parent && !editing" #relationship>
       <TaskParentLink :task="task" :project-id="projectId" in-panel @navigate="(id, focus) => emit('navigate', id, focus)" />
     </template>
     <BoardEditor v-if="task && editing" title="Редактирование задачи" submit-label="Сохранить задачу"
       :initial="task" task pane :pending="pending" :error="error" @cancel="editing = false" @submit="edit" />
-    <TaskDiscussionTabs v-else-if="task" in-panel :task-id="taskId" :account-id="accountId" :history-revision="revision"
+    <TaskDiscussionTabs v-else-if="task" in-panel :task-id="taskId" :account-id="accountId" :history-revision="revision + completion.revision(taskId)"
       :read-only="!!task.archivedAt" @unauthenticated="emit('unauthenticated')">
       <p class="related-description">{{ task.description || 'Описание пока не добавлено.' }}</p>
       <TaskFieldValues :task-id="taskId" :write="writes.states.get(taskId)" :read-only="!!task.archivedAt"
         @save="writes.save" @unauthenticated="emit('unauthenticated')" />
       <TaskRelationships :task="task" :project-id="projectId" :account-id="accountId" in-panel
-        @navigate="(id, focus) => emit('navigate', id, focus)" @changed="relationshipsChanged"
+        :completion="completion" @navigate="(id, focus) => emit('navigate', id, focus)" @changed="relationshipsChanged"
         @unauthenticated="emit('unauthenticated')" @session-changed="emit('session-changed')" />
       <p v-if="notice" class="relationship-message" role="status">{{ notice }}</p>
     </TaskDiscussionTabs>

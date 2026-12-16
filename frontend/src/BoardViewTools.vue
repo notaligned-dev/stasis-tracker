@@ -54,7 +54,10 @@ const filteredViews = computed(() => views.value.filter(item => item.name.toLoca
 const mine = computed(() => filteredViews.value.filter(item => item.owned))
 const team = computed(() => filteredViews.value.filter(item => !item.owned))
 const shownFields = computed(() => props.config.fieldKeys?.map(key => fieldByKey(key)?.name).filter(Boolean).join(', '))
-const validDraft = computed(() => draft.value.every(filter => typeof filter.value === 'number' || filter.value.trim() !== ''))
+const completion = ref<'all' | 'open' | 'completed'>('all')
+const maxConditions = computed(() => completion.value === 'all' ? 20 : 19)
+const validDraft = computed(() => draft.value.length <= maxConditions.value
+  && draft.value.every(filter => typeof filter.value === 'number' || filter.value.trim() !== ''))
 const sorts = computed(() => Object.entries(sortLabels).filter(([key]) => key !== 'manual' || props.config.layout === 'board'))
 
 function alignDialog() {
@@ -83,7 +86,9 @@ function close() {
 }
 
 function openFilters() {
-  draft.value = props.config.filters.map(filter => ({ ...filter }))
+  const status = props.config.filters.find(filter => filter.field === 'completion')?.value
+  completion.value = status === 'open' || status === 'completed' ? status : 'all'
+  draft.value = props.config.filters.filter(filter => filter.field !== 'completion').map(filter => ({ ...filter }))
   draftSort.value = props.config.sort
   open('filters', filtersButton.value)
 }
@@ -134,7 +139,8 @@ function setField(index: number, event: Event) {
 
 function apply() {
   if (!validDraft.value) return
-  emit('apply', draft.value, draftSort.value)
+  const filters = completion.value === 'all' ? draft.value : [...draft.value, { field: 'completion', op: 'is', value: completion.value }]
+  emit('apply', filters, draftSort.value)
   close()
 }
 
@@ -202,6 +208,12 @@ onBeforeUnmount(() => viewRequest?.abort())
       </header>
       <form v-if="mode === 'filters'" class="tools-filter-form" @submit.prevent="apply">
         <p>Задача должна подходить под все условия.</p>
+        <fieldset class="completion-filters">
+          <legend>Выполнение</legend>
+          <label><input v-model="completion" type="radio" name="completion" value="all" /> Все</label>
+          <label><input v-model="completion" type="radio" name="completion" value="open" /> Открытые</label>
+          <label><input v-model="completion" type="radio" name="completion" value="completed" /> Выполненные</label>
+        </fieldset>
         <div v-for="(filter, index) in draft" :key="index" class="tools-condition">
           <select :aria-label="'Поле условия ' + (index + 1)" :value="filter.field" @change="setField(index, $event)">
             <option v-for="field in filterFields" :key="field.key" :value="field.key">{{ field.name }}</option>
@@ -216,14 +228,14 @@ onBeforeUnmount(() => viewRequest?.abort())
             :type="fieldByKey(filter.field)?.type === 'date' ? 'date' : 'text'" maxlength="255" required />
           <button type="button" class="icon-button tools-remove" :aria-label="'Убрать условие ' + (index + 1)" @click="draft.splice(index, 1)">×</button>
         </div>
-        <button type="button" class="button tool-link" :disabled="draft.length === 20" @click="draft.push(condition('section'))">＋ Добавить условие</button>
+        <button type="button" class="button tool-link" :disabled="draft.length >= maxConditions" @click="draft.push(condition('section'))">＋ Добавить условие</button>
         <label class="tools-sort">Сортировка
           <select v-model="draftSort">
             <option v-for="[key, label] in sorts" :key="key" :value="key">{{ label }}</option>
           </select>
         </label>
         <div class="tool-actions">
-          <button type="button" class="button tool-link" @click="draft = []; draftSort = defaultSort(config.layout)">Сбросить фильтры</button>
+          <button type="button" class="button tool-link" @click="draft = []; completion = 'all'; draftSort = defaultSort(config.layout)">Сбросить фильтры</button>
           <button type="submit" class="button button-primary" :disabled="!validDraft">Применить</button>
         </div>
       </form>
@@ -280,6 +292,12 @@ onBeforeUnmount(() => viewRequest?.abort())
 </template>
 
 <style scoped>
+.completion-filters { border: 0; padding: 0; margin: 0; display: flex; flex-wrap: wrap; gap: .35rem; }
+.completion-filters legend { margin-bottom: .35rem; font-weight: 600; }
+.completion-filters label { display: inline-flex; align-items: center; min-height: 2rem; gap: .25rem;
+  border: 1px solid var(--color-border); border-radius: .4rem; padding: .25rem .5rem; cursor: pointer; }
+.completion-filters label:has(:checked) { background: var(--color-hover); color: var(--color-accent); }
+.completion-filters input[type=radio] { width: auto; min-width: 0; min-height: 0; margin: 0; accent-color: var(--color-accent); }
 .board-view-tools { display: flex; flex-wrap: wrap; align-items: center; gap: .5rem; min-width: 0; max-width: 100%; }
 .board-search { display: flex; align-items: center; gap: .5rem; padding-inline: .65rem .15rem; width: min(100%, 16rem); min-height: 2.75rem;
   border: 1px solid var(--color-border); background: var(--color-surface); border-radius: .5rem; }

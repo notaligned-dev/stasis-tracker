@@ -56,6 +56,44 @@ final class ProjectTest extends WebTestCase
     }
 
 
+    public function testCompletionChecksDependenciesWithoutExposingHiddenTasks(): void
+    {
+        $owner = ['HTTP_AUTHORIZATION' => 'Bearer '.$this->createAccount()[2]];
+        [, $login, $token] = $this->createAccount();
+        $member = ['HTTP_AUTHORIZATION' => 'Bearer '.$token];
+        $site = $this->createProjectForBoard($owner);
+        $closed = $this->createProjectForBoard($owner);
+        $this->request('POST', $site.'/members', 200, ['login' => $login], $owner);
+        $section = $this->request('GET', $site.'/board', 200, headers: $owner)['sections'][0]['id'];
+        $private = $this->request('GET', $closed.'/board', 200, headers: $owner)['sections'][0]['id'];
+        $task = $this->createBoardTask($site, $section, 'Проверить отправку', $owner);
+        $visible = $this->createBoardTask($site, $section, 'Сверстать форму', $owner);
+        $hidden = $this->createBoardTask($closed, $private, 'Подготовить тестовые данные', $owner);
+        $url = '/api/tasks/'.$task;
+        $placements = $this->request('GET', $url, 200, headers: $member)['placements'];
+
+        $this->request('POST', $url.'/relations', 201, ['taskId' => $visible, 'type' => 'waits_for'], $owner);
+        $this->request('POST', '/api/tasks/'.$hidden.'/relations', 201, ['taskId' => $task, 'type' => 'blocks'], $owner);
+        self::assertSame(['error' => 'completion_blocked', 'blockers' => [['id' => $visible, 'name' => 'Сверстать форму']]],
+            $this->request('PUT', $url.'/completion', 409, ['completed' => true], $member));
+        $this->request('PUT', '/api/tasks/'.$visible.'/completion', 200, ['completed' => true], $member);
+        self::assertSame(['error' => 'completion_blocked', 'blockers' => []],
+            $this->request('PUT', $url.'/completion', 409, ['completed' => true], $member));
+        $this->request('POST', '/api/tasks/'.$hidden.'/archive', 200, headers: $owner);
+        $this->request('PUT', '/api/tasks/'.$hidden.'/completion', 404, ['completed' => true], $owner);
+        self::assertTrue($this->request('PUT', $url.'/completion', 200, ['completed' => true], $member)['completed']);
+        $this->request('DELETE', '/api/tasks/'.$hidden.'/archive', 200, headers: $owner);
+        self::assertTrue($this->request('GET', $url, 200, headers: $member)['completed']);
+        $this->request('PUT', $url.'/completion', 200, ['completed' => true], $member);
+        $this->request('PUT', $url.'/completion', 200, ['completed' => false], $member);
+        $this->request('PUT', $url.'/completion', 409, ['completed' => true], $member);
+        self::assertSame($placements, $this->request('GET', $url, 200, headers: $member)['placements']);
+        $events = array_values(array_filter($this->request('GET', $url.'/history', 200, headers: $member)['events'],
+            static fn (array $event): bool => 'completion_changed' === $event['operation']));
+        self::assertSame([['completed' => false], ['completed' => true]], array_column($events, 'newValues'));
+    }
+
+
     public function testRelatedTasksAreGlobalDirectionalAndVisibleFromBothEnds(): void
     {
         $owner = ['HTTP_AUTHORIZATION' => 'Bearer '.$this->createAccount()[2]];

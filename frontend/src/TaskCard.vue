@@ -1,12 +1,15 @@
 <script setup lang="ts">
 import { computed } from 'vue'
+import TaskCompletionButton from './TaskCompletionButton.vue'
+import TaskCompletionNotice from './TaskCompletionNotice.vue'
+import type { TaskCompletionWrites } from './taskCompletionWrites'
 import TaskActionMenu, { type TaskMenuAction } from './TaskActionMenu.vue'
 import TaskRelationshipBadge from './TaskRelationshipBadge.vue'
 import TaskFieldPreview from './TaskFieldPreview.vue'
 import type { BoardTask } from './projectApi'
 import { orderedFilledFields } from './taskFieldDisplay'
 
-const props = withDefaults(defineProps<{ task: BoardTask; projectId?: number; disabled: boolean; selected: boolean; fieldKeys: readonly string[]; showGrip?: boolean }>(), { showGrip: true })
+const props = withDefaults(defineProps<{ task: BoardTask; projectId?: number; disabled: boolean; selected: boolean; fieldKeys: readonly string[]; showGrip?: boolean; completion?: TaskCompletionWrites }>(), { showGrip: true })
 const emit = defineEmits<{
   open: []
   action: [action: TaskMenuAction]
@@ -37,12 +40,14 @@ const fields = computed(() => orderedFilledFields(props.task.fields, props.field
 </script>
 
 <template>
-  <article class="task-card" :class="{ 'selected-card': selected, 'clickable-card': !disabled }"
+  <article class="task-card" :class="{ 'selected-card': selected, 'clickable-card': !disabled, 'completed-card': completion?.isCompleted(task) ?? task.completed }"
     @pointerdown="pointerGesture = 'card'" @click="openCard" @dragstart="startDrag">
-    <div class="task-header" :class="{ 'without-grip': !showGrip }">
+    <div class="task-header" :class="{ 'without-grip': !showGrip, 'with-completion': completion }">
       <svg v-if="showGrip" class="drag-grip" viewBox="0 0 12 16" aria-hidden="true">
         <path d="M3 3h0m6 0h0M3 8h0m6 0h0M3 13h0m6 0h0" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" />
       </svg>
+      <TaskCompletionButton v-if="completion" :task="task" :completion="completion" source="card" short :disabled="disabled"
+        @pointerdown.stop="pointerGesture = 'menu'" @dragstart.prevent.stop />
       <h4>
         <button :id="'task-title-' + task.id" type="button" :disabled="disabled"
           :aria-expanded="selected" :aria-controls="selected ? 'task-panel' : undefined">{{ task.name }}</button>
@@ -50,6 +55,7 @@ const fields = computed(() => orderedFilledFields(props.task.fields, props.field
       <TaskActionMenu :task-id="task.id" :task-name="task.name" :disabled="disabled"
         @pointerdown.stop="pointerGesture = 'menu'" @click.stop @select="emit('action', $event)" />
     </div>
+    <TaskCompletionNotice v-if="completion" :task-id="task.id" :completion="completion" source="card" @click.stop />
     <p v-if="preview" class="task-preview">{{ preview }}</p>
     <div class="task-meta"><small class="task-id">{{ task.key ?? 'ID ' + task.id }}</small>
       <TaskRelationshipBadge :task="task" :project-id="projectId" /></div>
@@ -91,6 +97,11 @@ const fields = computed(() => orderedFilledFields(props.task.fields, props.field
 }
 
 .task-header.without-grip { grid-template-columns: minmax(0, 1fr) auto; }
+
+.task-header.with-completion { grid-template-columns: 0.65rem auto minmax(0, 1fr) auto; }
+.task-header.without-grip.with-completion { grid-template-columns: auto minmax(0, 1fr) auto; }
+.completed-card { background: var(--color-completed-surface); }
+.completed-card h4 { color: var(--color-completed-title); }
 
 .drag-grip {
   width: 0.625rem;

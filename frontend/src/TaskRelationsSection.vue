@@ -1,12 +1,14 @@
 <script setup lang="ts">
+import type { TaskCompletionWrites } from './taskCompletionWrites'
 import { nextTick, onBeforeUnmount, onMounted, ref, useId, useTemplateRef } from 'vue'
 import TaskRelationInput from './TaskRelationInput.vue'
 import TaskRelationTarget from './TaskRelationTarget.vue'
 import { addTaskRelation, listTaskRelations, ProjectRequestError, removeTaskRelation, type TaskDetails, type TaskRelation, type TaskRelationType } from './projectApi'
 import { taskRelationLabels } from './taskRelationLabels'
 
-const props = defineProps<{ task: TaskDetails; accountId: number; projectId?: string; inPanel?: boolean; focusRelation?: string }>()
+const props = defineProps<{ task: TaskDetails; accountId: number; projectId?: string; inPanel?: boolean; focusRelation?: string; completion?: TaskCompletionWrites }>()
 const emit = defineEmits<{ navigate: [id: number, returnFocus: string]; changed: []; unauthenticated: []; 'session-changed': [] }>()
+const isCompleted = (task: TaskRelation['task']) => props.completion?.isCompleted(task) ?? !!task.completed
 const titleId = useId()
 const dialogId = useId()
 const section = useTemplateRef('section')
@@ -165,6 +167,13 @@ onBeforeUnmount(() => {
         <a :id="'relation-' + relation.task.id" :href="'/tasks/' + relation.task.id" @click="navigate($event, relation.task.id)">
           <TaskRelationTarget :task="relation.task" :project-id="projectId" />
         </a>
+        <small v-if="relation.task.archivedAt" class="relation-archive">В архиве</small>
+        <span v-else-if="relation.type === 'waits_for'" class="relation-completion"
+          :class="{ 'is-completed': isCompleted(relation.task) }" role="img" :aria-label="isCompleted(relation.task) ? 'Выполнена' : 'Открыта'">
+          <svg v-if="isCompleted(relation.task)" viewBox="0 0 16 16" aria-hidden="true" fill="none">
+            <path d="m4 8 2.5 2.5L12 5" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" />
+          </svg>
+        </span>
         <details v-if="!task.archivedAt && !relation.task.archivedAt" class="relation-menu" @keydown.esc="escapeMenu">
           <summary class="icon-button" :aria-label="'Действия связи с задачей «' + relation.task.name + '»'">⋯</summary>
           <div class="relation-actions">
@@ -208,6 +217,11 @@ h3 { margin: 0; font-size: 1rem; }
 .relation-type, .dialog-relation > span:first-child { flex: 0 0 5.55rem; white-space: nowrap; }
 .relation-list a { flex: 1; min-width: 0; color: var(--color-accent); text-decoration: none; font-weight: 600; }
 .relation-list a:hover { text-decoration: underline; }
+.relation-archive { color: var(--color-muted); flex: none; white-space: nowrap; }
+.relation-completion { display: grid; place-items: center; flex: none; width: .9rem; height: .9rem;
+  border-radius: 50%; border: 1px solid var(--color-completion-outline); }
+.relation-completion.is-completed { background: var(--color-completion-check); color: var(--color-completion-check-ink); border-color: transparent; }
+.relation-completion svg { width: .78rem; height: .78rem; }
 .relation-menu { position: relative; margin-inline-start: auto; }
 .relation-menu summary { list-style: none; cursor: pointer; width: 2rem; min-height: 2rem; }
 .relation-menu summary::-webkit-details-marker { display: none; }

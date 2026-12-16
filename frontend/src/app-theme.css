@@ -1,4 +1,13 @@
 :root {
+  --color-completed-surface: #263732;
+  --color-completed-border: #536f62;
+  --color-completed-title: #c3d0d0;
+  --color-completion-check: #a4d9bd;
+  --color-completion-check-ink: #183024;
+  --color-completion-outline: #81999c;
+  --color-completion-alert-bg: #402932;
+  --color-completion-alert-border: #815061;
+  --color-completion-alert-text: #ffb5c4;
   color-scheme: dark;
   font-family: "Segoe UI", system-ui, sans-serif;
   --page-gutter: clamp(1rem, 2.5vw, 2.25rem);
@@ -26,6 +35,17 @@
 }
 
 @media (prefers-color-scheme: light) {
+  :root {
+    --color-completed-surface: #ebf6ef;
+    --color-completed-border: #a7c9b6;
+    --color-completed-title: #47556a;
+    --color-completion-check: #27744f;
+    --color-completion-check-ink: #fff;
+    --color-completion-outline: #657187;
+    --color-completion-alert-bg: #fff2f4;
+    --color-completion-alert-border: #eac1cb;
+    --color-completion-alert-text: #972943;
+  }
   :root {
     color-scheme: light;
     --color-background: #f6f7f9;

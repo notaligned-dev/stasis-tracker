@@ -6,7 +6,7 @@ export type ProjectMember = { id: number; login: string; role: 'owner' | 'member
 export type TaskFieldType = 'text' | 'date'
 export type TaskFieldDefinition = { key: string; name: string; type: TaskFieldType }
 export type TaskField = TaskFieldDefinition & { value: string | null }
-export type BoardTask = ProjectFields & { id: number; sectionId: number; position: number; key?: string; fields?: TaskField[]; subtaskCount?: number; parent?: TaskReference }
+export type BoardTask = ProjectFields & { id: number; sectionId: number; position: number; key?: string; completed?: boolean; fields?: TaskField[]; subtaskCount?: number; parent?: TaskReference }
 export type TaskPlacement = {
   projectId: number
   projectName: string
@@ -15,7 +15,8 @@ export type TaskPlacement = {
   position: number
   key?: string
 }
-export type TaskReference = { id: number; name: string; placements: TaskPlacement[]; archivedAt?: string }
+export type TaskReference = { id: number; name: string; placements: TaskPlacement[]; completed?: boolean; archivedAt?: string }
+export type CompletionBlocker = { id: number; name: string; key?: string }
 export type TaskRelationType = 'blocks' | 'waits_for' | 'related'
 export type TaskRelation = { id: string; type: TaskRelationType; task: TaskReference }
 export type TaskDetails = TaskReference & {
@@ -45,9 +46,10 @@ export type TaskHistoryValues = {
   index?: number
   field?: TaskField
   relationType?: TaskRelationType
+  completed?: boolean
 }
 export type TaskHistoryEvent = {
-  operation: 'created' | 'updated' | 'moved' | 'placement_added' | 'placement_removed' | 'archived' | 'restored' | 'subtask_created' | 'subtask_linked' | 'subtask_unlinked' | 'relation_added' | 'relation_removed'
+  operation: 'created' | 'updated' | 'completion_changed' | 'moved' | 'placement_added' | 'placement_removed' | 'archived' | 'restored' | 'subtask_created' | 'subtask_linked' | 'subtask_unlinked' | 'relation_added' | 'relation_removed'
   relatedTask?: Pick<TaskReference, 'id' | 'name'>
   author: { id: number; login: string | null }
   createdAt: string
@@ -73,7 +75,7 @@ export type ProjectBoard = {
 }
 
 export class ProjectRequestError extends Error {
-  constructor(readonly status: number, readonly code?: string) {
+  constructor(readonly status: number, readonly code?: string, readonly blockers?: CompletionBlocker[]) {
     super('Project API returned HTTP ' + status)
   }
 }
@@ -81,7 +83,7 @@ export class ProjectRequestError extends Error {
 async function json<T>(response: Response): Promise<T> {
   if (!response.ok) {
     const body = await response.json().catch(() => null)
-    throw new ProjectRequestError(response.status, body?.error)
+    throw new ProjectRequestError(response.status, body?.error, body?.blockers)
   }
   return response.json()
 }
@@ -246,6 +248,10 @@ export function prepareArchiveAction(projectId: string, taskId: number, unplace:
 
 export function archiveTask(taskId: number, accountId: number, placements: TaskPlacement[]): Promise<{ id: number }> {
   return writeProject('/api/tasks/' + taskId + '/archive', 'POST', { projectIds: placements.map(({ projectId }) => projectId) }, accountId)
+}
+
+export function setTaskCompletion(taskId: number, completed: boolean, accountId: number): Promise<{ id: number; completed: boolean }> {
+  return writeProject('/api/tasks/' + taskId + '/completion', 'PUT', { completed }, accountId)
 }
 
 export function restoreTask(taskId: number, accountId: number): Promise<{ id: number }> {

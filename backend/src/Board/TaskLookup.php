@@ -46,7 +46,7 @@ final class TaskLookup
             'name' => $rows[0]['name'],
             'description' => $rows[0]['description'],
             'placements' => $placements,
-        ];
+        ] + ($rows[0]['completed'] ? ['completed' => true] : []);
         if (null !== $rows[0]['archived_at']) {
             $task['archivedAt'] = TaskArchiveStore::archiveDate($rows[0]['archived_at']);
         }

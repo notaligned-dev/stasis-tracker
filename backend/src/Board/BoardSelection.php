@@ -44,7 +44,8 @@ final class BoardSelection
                 return null;
             }
             ['field' => $field, 'op' => $op, 'value' => $value] = $filter;
-            $valid = match ('section' === $field ? 'section' : ($types[$field] ?? null)) {
+            $valid = match (in_array($field, ['section', 'completion'], true) ? $field : ($types[$field] ?? null)) {
+                'completion' => 'is' === $op && in_array($value, ['open', 'completed'], true),
                 'section' => 'is' === $op && in_array($value, $sectionIds, true),
                 'date' => in_array($op, ['is', 'on-or-before', 'on-or-after'], true) && $this->validDate($value),
                 'text' => in_array($op, ['is', 'contains'], true) && is_string($value)
@@ -124,7 +125,11 @@ final class BoardSelection
     private function matchesFilter(array $task, array $filter, array $values): bool
     {
         $field = $filter['field'];
-        $actual = 'section' === $field ? $task['sectionId'] : ($values[$field] ?? null);
+        $actual = match ($field) {
+            'section' => $task['sectionId'],
+            'completion' => empty($task['completed']) ? 'open' : 'completed',
+            default => $values[$field] ?? null,
+        };
         if (null === $actual) {
             return false;
         }

@@ -80,6 +80,8 @@ php cli/stasis tasks:update 1 9 --name="Собрать играбельный п
 ```sh
 php cli/stasis tasks:show 13 --json
 php cli/stasis tasks:show SA-13 --json
+php cli/stasis tasks:complete 13 --json
+php cli/stasis tasks:reopen 13 --json
 php cli/stasis tasks:show 4 13 --json
 ```
 
@@ -144,6 +146,7 @@ php cli/stasis tasks:restore 45 --json
 php cli/stasis projects:board 1 '--query=провер экран' --layout=list --sort=deadline-asc --json
 php cli/stasis projects:board 1 --filter=section:is:2 --filter=deadline:on-or-before:2026-12-24 --json
 php cli/stasis projects:board 1 '--saved-view=Ближайшие проверки' --json
+php cli/stasis projects:board 1 --layout=list --filter=completion:is:completed --json
 php cli/stasis projects:board 1 --saved-view-id=3 --json
 ```
 
@@ -230,6 +233,8 @@ php cli/tests/comments.php
 php cli/tests/task-fields.php
 php cli/tests/subtasks.php
 php cli/tests/relations.php
+# Сквозной сценарий SA-120 на отдельном Compose-проекте
+pwsh -File tools/board-stand.ps1 -Stand Completion -Action Test
 ```
 
 Для тестов веб-клиента вне Docker используйте версию Node.js из [Dockerfile веб-клиента](frontend/Dockerfile).

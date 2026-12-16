@@ -1,16 +1,21 @@
 <script setup lang="ts">
 import { computed, nextTick, ref, shallowRef, useId } from 'vue'
+import TaskCompletionButton from './TaskCompletionButton.vue'
+import TaskCompletionNotice from './TaskCompletionNotice.vue'
+import type { TaskCompletionWrites } from './taskCompletionWrites'
 import TaskSubtaskDialog from './TaskSubtaskDialog.vue'
 import TaskRelationsSection from './TaskRelationsSection.vue'
 import type { TaskDetails, TaskReference } from './projectApi'
 
-const props = defineProps<{ task: TaskDetails; accountId: number; projectId?: string; inPanel?: boolean; focusRelation?: string }>()
+const props = defineProps<{ task: TaskDetails; accountId: number; projectId?: string; inPanel?: boolean; focusRelation?: string; completion?: TaskCompletionWrites }>()
 const emit = defineEmits<{ navigate: [id: number, returnFocus?: number | string]; changed: []; unauthenticated: []; 'session-changed': [] }>()
 const titleId = useId()
 const menu = ref<HTMLDetailsElement>()
 const dialog = ref<{ kind: 'create' | 'link' | 'detach' | 'place'; task: TaskReference; parentId: number }>()
 const opener = shallowRef<HTMLElement>()
 const children = computed(() => props.task.subtasks ?? [])
+const isCompleted = (task: TaskReference) => props.completion?.isCompleted(task) ?? !!task.completed
+const completed = computed(() => children.value.filter(isCompleted).length)
 const showPlacement = computed(() => !props.inPanel || !!props.task.parent || !props.task.placements.length)
 
 function placement(task: TaskReference) {
@@ -69,7 +74,9 @@ async function close(changed = false) {
   </section>
   <section v-if="!task.parent && (!task.archivedAt || children.length)" class="relationships" :aria-labelledby="titleId">
     <header>
-      <h3 :id="titleId">Подзадачи</h3>
+      <div class="subtasks-heading"><h3 :id="titleId">Подзадачи</h3>
+        <small v-if="children.length" class="relationship-meta">{{ completed }} из {{ children.length }} {{ completed === 1 ? 'выполнена' : 'выполнены' }}</small>
+      </div>
       <details v-if="!task.archivedAt" ref="menu" class="options" @keydown.esc="escapeMenu">
         <summary class="button" aria-label="Добавить подзадачу">+ Добавить</summary>
         <div class="options-items">
@@ -80,7 +87,9 @@ async function close(changed = false) {
     </header>
     <p v-if="!children.length" class="relationship-meta">Подзадач пока нет.</p>
     <ul v-else class="subtasks">
-      <li v-for="child in children" :key="child.id">
+      <li v-for="child in children" :key="child.id" :class="{ 'completed-child': isCompleted(child) }">
+        <TaskCompletionButton v-if="completion && !task.archivedAt && !child.archivedAt" :task="child" :completion="completion" source="subtask" short />
+        <span v-else-if="isCompleted(child)" class="child-completed-status" title="Выполнена" aria-label="Выполнена">✓</span>
         <a :id="'subtask-' + child.id" :href="'/tasks/' + child.id" class="subtask-link" @click="navigate($event, child)">
           <strong>{{ child.name }}</strong>
           <small>{{ reference(child) }}<template v-if="placement(child)"> · {{ placement(child)?.projectName }} · {{ placement(child)?.sectionName }}</template>
@@ -95,11 +104,12 @@ async function close(changed = false) {
             <button type="button" @click="start('detach', child, task.id, $event)">Отсоединить…</button>
           </div>
         </details>
+        <TaskCompletionNotice v-if="completion" class="child-notice" :task-id="child.id" :completion="completion" source="subtask" />
       </li>
     </ul>
   </section>
   <TaskRelationsSection :key="task.id + ':' + accountId" :task="task" :account-id="accountId" :project-id="projectId"
-    :in-panel="inPanel" :focus-relation="focusRelation" @navigate="(id, focus) => emit('navigate', id, focus)"
+    :in-panel="inPanel" :focus-relation="focusRelation" :completion="completion" @navigate="(id, focus) => emit('navigate', id, focus)"
     @changed="emit('changed')" @unauthenticated="emit('unauthenticated')" @session-changed="emit('session-changed')" />
   <TaskSubtaskDialog v-if="dialog" :action="dialog.kind" :task="dialog.task" :parent-id="dialog.parentId" :account-id="accountId"
     @cancel="close()" @saved="close(true)" @unauthenticated="emit('unauthenticated')" @session-changed="emit('session-changed')" />
@@ -120,13 +130,19 @@ async function close(changed = false) {
 }
 .placement-grid li { background: var(--color-column); padding: .55rem .7rem; }
 .placement-grid a { color: var(--color-text); font-weight: 700; }
-.subtasks li { display: flex; padding: .25rem .4rem; align-items: flex-start; }
+.subtasks li { display: flex; flex-wrap: wrap; padding: .25rem .4rem; align-items: flex-start; }
+.subtasks-heading { display: flex; gap: .35rem .65rem; flex-wrap: wrap; align-items: baseline; }
+.subtasks-heading .relationship-meta { margin: 0; }
+.subtasks .completed-child { background: var(--color-completed-surface); }
+.completed-child strong { color: var(--color-completed-title); }
+.child-notice { flex: 0 0 100%; }
+.child-completed-status { color: var(--color-success); padding: .35rem; }
 .subtask-link { display: block; flex: 1; min-width: 0; border-radius: .3rem; padding: .35rem; color: var(--color-accent); text-decoration: none; }
 .subtask-link:hover { background: var(--color-hover); }
 .subtask-link strong { font-size: .875rem; font-weight: 600; }
 .subtask-link small, .placement-grid small { display: block; margin-top: .12rem; font-size: .8125rem; color: var(--color-muted); }
 .options { position: relative; }
-.options summary { list-style: none; }
+.options summary { list-style: none; white-space: nowrap; }
 .options summary::-webkit-details-marker { display: none; }
 .options-items {
   position: absolute; z-index: 3; right: 0; top: calc(100% + .2rem); width: max-content;

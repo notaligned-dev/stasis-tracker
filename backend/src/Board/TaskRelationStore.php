@@ -11,7 +11,7 @@ final class TaskRelationStore
 {
     private const REFERENCES = <<<'SQL'
         SELECT matches.relation_id, matches.kind, matches.first_task_id,
-               task.id, task.name, task.archived_at,
+               task.id, task.name, task.archived_at, task.completed,
                placement.project_id, placement.project_name, placement.code,
                section.id AS section_id, section.name AS section_name, placement.position
         FROM visible_task
@@ -103,26 +103,7 @@ final class TaskRelationStore
 
     public function lockEditablePair(int $taskId, int $targetId, int $accountId): bool
     {
-        $scope = array_merge([$taskId, $targetId], $this->db->fetchFirstColumn(
-            'SELECT parent_id FROM task_subtask WHERE child_id IN (?)',
-            [[$taskId, $targetId]], [ArrayParameterType::INTEGER],
-        ));
-        $this->subtasks->lockTasks($scope);
-        $projects = $this->db->fetchFirstColumn(<<<'SQL'
-            SELECT id FROM project
-            WHERE EXISTS (SELECT 1 FROM task_placement p WHERE p.project_id = project.id AND p.task_id IN (?))
-            ORDER BY id FOR SHARE
-            SQL, [$scope], [ArrayParameterType::INTEGER]);
-        if ($projects) {
-            $this->db->fetchFirstColumn(
-                'SELECT project_id FROM project_member WHERE project_id IN (?) AND user_id = ? ORDER BY project_id FOR KEY SHARE',
-                [$projects, $accountId], [ArrayParameterType::INTEGER],
-            );
-        }
-
-        // Re-evaluate in a new snapshot after all locks, including a concurrent member removal.
-        return $this->subtasks->editableTask($taskId, $accountId) !== null
-            && ($taskId === $targetId || $this->subtasks->editableTask($targetId, $accountId) !== null);
+        return $this->subtasks->lockEditableTasks([$taskId, $targetId], $accountId);
     }
 
     public function wouldCycle(int $blocker, int $blocked): bool
@@ -181,6 +162,7 @@ final class TaskRelationStore
             }
             $id = (int) $row['id'];
             $result[$id] ??= ['id' => $id, 'name' => $row['name'], 'placements' => []]
+                + ($row['completed'] ? ['completed' => true] : [])
                 + (null === $row['archived_at'] ? [] : ['archivedAt' => TaskArchiveStore::archiveDate($row['archived_at'])]);
             if (null !== $row['project_id']) {
                 $result[$id]['placements'][] = TaskLookup::placement($row, $id);

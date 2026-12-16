@@ -11,6 +11,7 @@ export const sortLabels: Record<BoardSort, string> = {
 }
 
 export function conditionLabel(filter: BoardFilter, sections: BoardSection[], definitions: TaskFieldDefinition[]) {
+  if (filter.field === 'completion') return filter.value === 'completed' ? 'Выполненные' : 'Открытые'
   if (filter.field === 'section') return sections.find(section => section.id === filter.value)?.name ?? 'Колонка'
   const field = definitions.find(definition => definition.key === filter.field)
   const value = field?.type === 'date' ? String(filter.value).split('-').reverse().join('.') : filter.value
@@ -50,27 +51,32 @@ export function useBoardSelection(projectId: string, accountId: number, handleEr
   const hasCriteria = computed(() => !!(config.value.query || filters.value.length || sort.value !== defaultSort(layout.value)))
   const temporary = computed(() => hasCriteria.value || !!saved.value)
   const key = computed(() => temporary.value ? JSON.stringify(config.value) : '')
-  const results = computed(() => snapshot.value?.key === key.value && snapshot.value.revision === revision.value ? snapshot.value.data : null)
+  const results = computed(() => snapshot.value?.key === key.value ? snapshot.value.data : null)
   const busy = computed(() => requesting.value || opening.value || (!!key.value && !results.value && !error.value))
   let openRequest: AbortController | undefined
 
   watch([key, revision], ([requestKey, version], _, onCleanup) => {
-    if (!requestKey || (snapshot.value?.key === requestKey && snapshot.value.revision === version)) {
+    if (snapshot.value?.key !== requestKey) snapshot.value = null
+    error.value = ''
+    if (!requestKey || snapshot.value?.revision === version) {
       requesting.value = false
       return
     }
     const controller = new AbortController()
     const settings = config.value
+    const current = () => !controller.signal.aborted && requestKey === key.value && version === revision.value
     requesting.value = true
-    error.value = ''
     const timer = window.setTimeout(async () => {
       try {
         const data = await getBoardSelection(projectId, settings, controller.signal)
-        if (!controller.signal.aborted) snapshot.value = { key: requestKey, revision: version, data }
+        if (current()) snapshot.value = { key: requestKey, revision: version, data }
       } catch (failure) {
-        if (!controller.signal.aborted && !handleError(failure)) error.value = 'Не удалось получить результаты поиска.'
+        if (current()) {
+          snapshot.value = null
+          if (!handleError(failure)) error.value = 'Не удалось получить результаты поиска.'
+        }
       } finally {
-        if (!controller.signal.aborted) requesting.value = false
+        if (current()) requesting.value = false
       }
     }, 180)
     onCleanup(() => { window.clearTimeout(timer); controller.abort() })
@@ -104,10 +110,11 @@ export function useBoardSelection(projectId: string, accountId: number, handleEr
     openRequest?.abort()
     const request = new AbortController()
     openRequest = request
+    const version = revision.value
     opening.value = true
     try {
       const data = await getBoardSelection(projectId, { savedViewId: item.id }, request.signal)
-      if (!request.signal.aborted && data.savedView) activate(data.savedView, data)
+      if (!request.signal.aborted && data.savedView) activate(data.savedView, version === revision.value ? data : undefined)
     } catch (failure) {
       if (!request.signal.aborted && !handleError(failure)) {
         error.value = failure instanceof ProjectRequestError && failure.code === 'saved_view_not_found'
@@ -145,12 +152,18 @@ export function useBoardSelection(projectId: string, accountId: number, handleEr
   }
 
   function refresh() {
+    snapshot.value = null
+    revalidate()
+  }
+
+  function revalidate() {
+    // The same selection can stay mounted while the server rechecks membership after a completion write.
     revision.value++
   }
 
   onBeforeUnmount(() => openRequest?.abort())
   return {
-    layout: readonly(layout), query, filters, sort, saved, localFields, config, temporary, hasCriteria, results, busy, error,
-    chooseLayout, activate, select, reset, ordinary, apply, remove, refresh,
+    layout: readonly(layout), query, filters, sort, saved, localFields, config, temporary, hasCriteria, results, busy, opening, error,
+    chooseLayout, activate, select, reset, ordinary, apply, remove, refresh, revalidate,
   }
 }
