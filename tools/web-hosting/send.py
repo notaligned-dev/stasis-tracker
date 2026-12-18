@@ -23,7 +23,8 @@ def configuration(selection):
         for name, target in hosts.items():
             if not re.fullmatch(r"[a-z0-9][a-z0-9-]{0,40}", name):
                 fail("Invalid installation name.")
-            if not isinstance(target, dict) or set(target) != {"host", "port", "user", "host_key", "key_secret"}:
+            fields = {"host", "port", "user", "host_key", "key_secret"}
+            if not isinstance(target, dict) or set(target) not in (fields, fields | {"site"}):
                 fail("Invalid installation fields.")
             if (
                 not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9.-]{0,252}", target["host"])
@@ -34,6 +35,13 @@ def configuration(selection):
                 or not re.fullmatch(r"STASIS_DEPLOY_KEY_[1-5]", target["key_secret"])
             ):
                 fail("Invalid SSH settings.")
+            if "site" in target and not (
+                isinstance(target["site"], str)
+                and len(target["site"]) <= 240
+                and re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9._-]*(/[a-zA-Z0-9][a-zA-Z0-9._-]*)*", target["site"])
+                and "public_html" not in target["site"].lower().split("/")
+            ):
+                fail("Invalid site path.")
         if len({target["key_secret"] for target in hosts.values()}) != len(hosts):
             fail("Each installation must use its own SSH key.")
         if len({(target["host"].lower(), target["port"], target["user"]) for target in hosts.values()}) != len(hosts):
@@ -51,6 +59,8 @@ def send(name, target, archive, revision, digest, sequence, attempt):
     host_token = host if port == 22 else f"[{host}]:{port}"
     location = f"{user}@{host}"
     installation = f"stasis-{name}"
+    site = target.get("site")
+    directory = f"{site}/{installation}" if site else installation
     with tempfile.TemporaryDirectory() as temporary:
         access = Path(temporary)
         key = access / "identity"
@@ -63,11 +73,18 @@ def send(name, target, archive, revision, digest, sequence, attempt):
             "-o", f"UserKnownHostsFile={known_hosts}", "-o", "GlobalKnownHostsFile=/dev/null",
             "-o", "IdentitiesOnly=yes", "-o", "ConnectTimeout=15", "-i", str(key),
         ]
-        remote_file = f"{installation}/incoming/{revision}-{sequence}-{attempt}.tar.gz"
-        subprocess.run(["scp", "-q", *options, "-P", str(port), str(archive), f"{location}:{remote_file}"], check=True)
+        ssh = ["ssh", *options, "-p", str(port), location]
+        remote_file = f"{directory}/incoming/{revision}-{sequence}-{attempt}.tar.gz"
         args = f"{installation} {revision} {digest} {sequence} {attempt}"
         with Path(__file__).with_name("deploy.sh").open("rb") as script:
-            subprocess.run(["ssh", *options, "-p", str(port), location, f"bash -s -- {args}"], stdin=script, check=True)
+            site_arg = site if site else "''"
+            preflight = f"bash -s -- --check-upload {site_arg} {installation} {revision} - {sequence} {attempt}"
+            subprocess.run([*ssh, preflight], stdin=script, check=True)
+            subprocess.run(["scp", "-q", *options, "-P", str(port), str(archive), f"{location}:{remote_file}"], check=True)
+            script.seek(0)
+            if site:
+                args += f" {site}"
+            subprocess.run([*ssh, f"bash -s -- {args}"], stdin=script, check=True)
 
 
 def main():

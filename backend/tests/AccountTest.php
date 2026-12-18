@@ -24,7 +24,7 @@ final class AccountTest extends WebTestCase
         $this->client = self::createClient();
         $this->application = new Application($this->client->getKernel());
         $this->connection = self::getContainer()->get(Connection::class);
-        self::assertSame(['stasis_test', 'stasis_test'], $this->connection->fetchNumeric('SELECT current_database(), current_user'));
+        self::assertSame(['stasis_test', 'stasis_test'], TestDatabase::identity($this->connection));
         $this->loginPrefix = 'account-test-'.bin2hex(random_bytes(8));
 
         $migration = new CommandTester($this->application->find('doctrine:migrations:migrate'));

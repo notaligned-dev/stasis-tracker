@@ -22,7 +22,7 @@ final class AccountAccessTest extends WebTestCase
         $this->client = self::createClient();
         $this->client->disableReboot();
         $this->db = self::getContainer()->get(Connection::class);
-        self::assertSame(['stasis_test', 'stasis_test'], $this->db->fetchNumeric('SELECT current_database(), current_user'));
+        self::assertSame(['stasis_test', 'stasis_test'], TestDatabase::identity($this->db));
         $this->console = new Application($this->client->getKernel());
         $this->command('doctrine:migrations:migrate', ['--no-interaction' => true, '--allow-no-migration' => true])->assertCommandIsSuccessful();
         $this->login = 'access-'.bin2hex(random_bytes(6));
@@ -211,8 +211,9 @@ final class AccountAccessTest extends WebTestCase
 
         $expired = 'expired-'.$email;
         $fresh = 'fresh-'.$email;
-        $this->db->executeStatement("INSERT INTO account_recovery_job (email, requested_at) VALUES
-            (?, clock_timestamp() - INTERVAL '16 minutes'), (?, clock_timestamp())", [$expired, $fresh]);
+        $now = new \DateTimeImmutable('now', new \DateTimeZone('UTC'));
+        $this->db->insert('account_recovery_job', ['email' => $expired, 'requested_at' => $now->modify('-16 minutes')->format('Y-m-d H:i:s.u')]);
+        $this->db->insert('account_recovery_job', ['email' => $fresh, 'requested_at' => $now->format('Y-m-d H:i:s.u')]);
 
         $this->post('/api/auth/recovery/request', ['email' => strtoupper($email)]);
         self::assertResponseStatusCodeSame(202);

@@ -21,8 +21,12 @@ cat > bin/php <<'EOF'
 #!/usr/bin/env bash
 set -euo pipefail
 case $2 in
-    check) ;;
-    console) printf '%s\n' "$3" >> shared/console-calls ;;
+    driver|check) printf '%s\n' "${TEST_DRIVER:-pgsql}" ;;
+    check-empty) [[ ${TEST_DB_OCCUPIED:-no} == no ]] ;;
+    console)
+        printf '%s\n' "$3" >> shared/console-calls
+        if [[ $3 == doctrine:migrations:migrate && ${TEST_MIGRATION_FAILURE:-no} == yes ]]; then exit 1; fi
+        ;;
     domain) printf '%s\n' tracker.test ;;
     backup)
         printf 'backup %s\n' "$3" > "$3"
@@ -44,11 +48,12 @@ while (($#)); do
 done
 [[ $(readlink current) == "releases/$revision" && -e shared/maintenance ]]
 case $TEST_PROBE in
-    kill) kill -KILL "$PPID"; exit 91 ;;
+    kill) kill -KILL "$FIXTURE_DEPLOY_PID"; exit 91 ;;
     fail) exit 22 ;;
     ok)
         printf 'X-Stasis-Revision: %s\r\n' "$revision" > "$headers"
         printf '%s\n' '{"status":"ok"}' > "$body"
+        printf %s 200
         ;;
     *) exit 99 ;;
 esac
@@ -87,8 +92,10 @@ run() {
     local sha=$1 sequence=$2 attempt=$3 probe=$4 cleanup=${5:-no}
     local archive=incoming/$sha-$sequence-$attempt.tar.gz
     cp -- "$sha.tar.gz" "$archive"
-    TEST_PROBE=$probe TEST_KILL_AT_CLEANUP=$cleanup \
-        bash "$deploy" "$name" "$sha" "$(sha256sum "$archive" | cut -d ' ' -f 1)" "$sequence" "$attempt"
+    (
+        export FIXTURE_DEPLOY_PID=$BASHPID TEST_PROBE=$probe TEST_KILL_AT_CLEANUP=$cleanup
+        exec bash "$deploy" "$name" "$sha" "$(sha256sum "$archive" | cut -d ' ' -f 1)" "$sequence" "$attempt"
+    )
 }
 
 expectFailure() {
@@ -111,6 +118,9 @@ TEST_KILL_AT_BOOT_SWITCH=yes expectFailure 137 "$a" 0 1 fail
 expectFailure 137 "$a" 0 2 fail yes
 run "$a" 0 3 fail
 [[ $(readlink current) == "releases/$a" && $(<shared/confirmed-release) == "releases/$a" && ! -e shared/maintenance ]]
+[[ $(<shared/database-driver) == pgsql ]]
+TEST_DRIVER=mysql expectFailure 1 "$b" 1 1 fail
+[[ ! -e shared/maintenance && $(readlink current) == "releases/$a" && ! -e shared/pending-deploy ]]
 
 expectFailure 137 "$b" 1 1 kill
 [[ $(readlink current) == "releases/$b" && -e shared/maintenance ]]
@@ -139,3 +149,28 @@ run "$c" 4 1 ok
 [[ $(readlink current) == "releases/$c" && $(<shared/confirmed-release) == "releases/$c" ]]
 [[ -s backups/before-$c-4.dump && $(wc -l < shared/backup-calls) == 2 ]]
 echo 'SIGKILL, same/new run retries, original backup, confirmed cleanup and fresh next backup passed.'
+
+# Reuse the same archive, mock clients and assertions in a fresh MySQL installation.
+export HOME="$root"
+name=stasis-regression-mysql
+mkdir -- "$HOME/$name"
+cd -- "$HOME/$name"
+mkdir -p {shared/sessions,releases,incoming,backups}
+printf '%s\n' "$name" > shared/installation
+cp -- "$root/$a.tar.gz" "$root/$b.tar.gz" .
+export TEST_DRIVER=mysql
+TEST_DB_OCCUPIED=yes expectFailure 1 "$a" 0 1 fail
+[[ ! -e current && ! -e shared/database-driver && ! -e shared/maintenance ]]
+run "$a" 0 2 fail
+[[ $(<shared/database-driver) == mysql ]]
+TEST_MIGRATION_FAILURE=yes expectFailure 1 "$b" 1 1 ok
+[[ $(<shared/mysql-migration) == "$b" && -e shared/maintenance && $(readlink current) == "releases/$a" ]]
+snapshot=$(sha256sum "backups/before-$b-1.dump")
+console=$(sha256sum shared/console-calls)
+expectFailure 1 "$b" 1 2 ok
+[[ $(sha256sum shared/console-calls) == "$console" ]]
+# Simulate operator reconciliation before trying the same release again.
+rm -- shared/mysql-migration
+run "$b" 2 1 ok
+[[ $(sha256sum "backups/before-$b-1.dump") == "$snapshot" && ! -e shared/maintenance && ! -e shared/mysql-migration ]]
+echo 'MySQL empty database check, interrupted migration hold and recovery with original backup passed.'

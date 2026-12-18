@@ -21,7 +21,7 @@ final class TaskCompletionStore
     /** Null means no blocker exists. Return only references visible to this account. */
     public function blockers(int $id, int $account): ?array
     {
-        $rows = $this->connection->fetchAllAssociative(TaskVisibility::ACCESS.<<<'SQL'
+        $rows = $this->connection->fetchAllAssociative(TaskVisibility::access($this->connection).<<<'SQL'
             , blockers AS (
                 SELECT first_task_id AS id FROM task_relation WHERE second_task_id = :task AND kind = 'blocks'
                 UNION ALL

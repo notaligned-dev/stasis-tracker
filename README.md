@@ -229,11 +229,13 @@ php cli/stasis tasks:relation-remove 143 1 --json
 
 ## Тесты
 
-```sh
-docker compose run --build --rm backend-test php bin/phpunit
-```
+Тесты бэкенда запускаются в отдельном Compose-проекте. PostgreSQL и MySQL используют временные базы во внутренней сети проекта.
 
-Тесты бэкенда используют отдельную временную базу PostgreSQL.
+```sh
+POSTGRES_PASSWORD=tests-only docker compose -p stasis-tracker-tests run --build --rm backend-test php bin/phpunit
+POSTGRES_PASSWORD=tests-only docker compose -p stasis-tracker-tests run --build --rm backend-mysql-test php bin/phpunit
+POSTGRES_PASSWORD=tests-only docker compose -p stasis-tracker-tests --profile test down
+```
 
 ```sh
 php cli/tests/whoami.php

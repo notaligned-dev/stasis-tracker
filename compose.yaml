@@ -64,7 +64,7 @@ services:
   postgres-test:
     profiles: [test]
     image: *postgres-image
-    environment: &test-postgres
+    environment:
       POSTGRES_DB: stasis_test
       POSTGRES_USER: stasis_test
       POSTGRES_PASSWORD: stasis_test
@@ -77,11 +77,45 @@ services:
     profiles: [test]
     build: ./backend
     environment:
-      <<: *test-postgres
       TEST_POSTGRES_HOST: postgres-test
       APP_ENV: test
     depends_on:
       postgres-test:
+        condition: service_healthy
+    networks: [test]
+
+  mysql-test:
+    profiles: [test]
+    image: mysql:8.4
+    environment:
+      MYSQL_DATABASE: stasis_test
+      MYSQL_USER: stasis_test
+      MYSQL_PASSWORD: stasis_test
+      MYSQL_ROOT_PASSWORD: stasis_test_root
+    volumes:
+      - ./backend/docker/mysql-test-init.sql:/docker-entrypoint-initdb.d/test-locks.sql:ro
+    tmpfs:
+      - /var/lib/mysql
+    healthcheck:
+      test: ["CMD", "mysql", "--host=127.0.0.1", "--user=stasis_test", "--password=stasis_test", "stasis_test", "-e", "SELECT 1"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+      start_period: 15s
+    networks: [test]
+
+  backend-mysql-test:
+    profiles: [test]
+    build:
+      context: ./backend
+      args:
+        STASIS_DB_DRIVER: mysql
+    environment:
+      STASIS_DB_DRIVER: mysql
+      TEST_MYSQL_HOST: mysql-test
+      APP_ENV: test
+    depends_on:
+      mysql-test:
         condition: service_healthy
     networks: [test]
 

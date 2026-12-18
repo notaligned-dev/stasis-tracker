@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace App\Board;
 
+use App\Database\Sql;
 use Doctrine\DBAL\ArrayParameterType;
 use Doctrine\DBAL\Connection;
 
@@ -16,6 +17,13 @@ final class TaskSubtaskStore
     // Serialize topology changes, including archive and permanent deletion, before taking task and project locks.
     public function lockStructure(): void
     {
+        if (Sql::isMysql($this->connection)) {
+            if (false === $this->connection->fetchOne('SELECT id FROM task_structure_lock WHERE id = 1 FOR UPDATE')) {
+                throw new \RuntimeException('The task structure lock is missing.');
+            }
+
+            return;
+        }
         $this->connection->executeQuery('SELECT pg_advisory_xact_lock(1870111, 6)');
     }
 
@@ -26,7 +34,7 @@ final class TaskSubtaskStore
             return;
         }
         $this->connection->fetchFirstColumn(
-            'SELECT id FROM task WHERE id IN (?) ORDER BY id FOR NO KEY UPDATE',
+            'SELECT id FROM task WHERE id IN (?) ORDER BY id'.Sql::writeLock($this->connection),
             [$taskIds], [ArrayParameterType::INTEGER],
         );
     }
@@ -45,7 +53,7 @@ final class TaskSubtaskStore
             SQL, [$scope], [ArrayParameterType::INTEGER]);
         if ($projects) {
             $this->connection->fetchFirstColumn(
-                'SELECT project_id FROM project_member WHERE project_id IN (?) AND user_id = ? ORDER BY project_id FOR KEY SHARE',
+                'SELECT project_id FROM project_member WHERE project_id IN (?) AND user_id = ? ORDER BY project_id'.(Sql::isMysql($this->connection) ? ' FOR SHARE' : ' FOR KEY SHARE'),
                 [$projects, $accountId], [ArrayParameterType::INTEGER],
             );
         }
@@ -62,7 +70,7 @@ final class TaskSubtaskStore
 
     public function editableTask(int $taskId, int $accountId): ?array
     {
-        return $this->connection->fetchAssociative(TaskVisibility::CTE.<<<'SQL'
+        return $this->connection->fetchAssociative(TaskVisibility::forTask($this->connection).<<<'SQL'
             SELECT task.id, task.name, task.description, task.completed
             FROM visible_task
             JOIN task ON task.id = visible_task.task_id AND task.archived_at IS NULL
@@ -113,7 +121,7 @@ final class TaskSubtaskStore
             return [];
         }
 
-        $rows = $this->connection->fetchAllAssociative(TaskVisibility::ACCESS.<<<'SQL'
+        $rows = $this->connection->fetchAllAssociative(TaskVisibility::access($this->connection).<<<'SQL'
             ,
             links AS (
                 SELECT link.parent_id AS anchor, link.child_id AS related, 'subtasks' AS direction
@@ -163,23 +171,31 @@ final class TaskSubtaskStore
 
     public function candidates(int $parentId, int $accountId, string $query): array
     {
-        return $this->connection->fetchAllAssociative(TaskVisibility::CTE.<<<'SQL'
+        $matches = match (true) {
+            1 === preg_match('/\A[0-9]+\z/', $query) => 'CONCAT(target.id) = :query',
+            1 === preg_match('/\A[A-Za-z][A-Za-z0-9]*-[0-9]+\z/', $query) => "LOWER(CONCAT(placement.code, '-', target.id)) = LOWER(:query)",
+            default => 'POSITION(LOWER(:query) IN LOWER(target.name)) > 0',
+        };
+        $matchesEarlier = str_replace('placement.', 'earlier.', $matches);
+
+        return $this->connection->fetchAllAssociative(TaskVisibility::forTask($this->connection).<<<SQL
             SELECT task.id, task.name, candidate.project_id, candidate.project_name, candidate.code,
                    section.id AS section_id, section.name AS section_name, candidate.position
             FROM visible_task
             JOIN task parent ON parent.id = visible_task.task_id AND parent.archived_at IS NULL
             CROSS JOIN LATERAL (
-                SELECT DISTINCT ON (placement.task_id) placement.*
+                SELECT placement.*
                 FROM visible_placements placement
                 JOIN task target ON target.id = placement.task_id AND target.archived_at IS NULL
                 WHERE placement.task_id <> visible_task.task_id
                   AND NOT EXISTS (SELECT 1 FROM task_subtask link WHERE link.child_id = parent.id)
                   AND NOT EXISTS (SELECT 1 FROM task_subtask link WHERE link.child_id = target.id OR link.parent_id = target.id)
-                  AND CASE WHEN :query ~ '^[0-9]+$' THEN CAST(target.id AS text) = :query
-                           WHEN :query ~ '^[A-Za-z][A-Za-z0-9]*-[0-9]+$'
-                               THEN lower(placement.code || '-' || target.id) = lower(:query)
-                           ELSE strpos(lower(target.name), lower(:query)) > 0
-                      END
+                  AND $matches
+                  AND NOT EXISTS (
+                      SELECT 1 FROM visible_placements earlier
+                      WHERE earlier.task_id = placement.task_id AND earlier.project_id < placement.project_id
+                        AND $matchesEarlier
+                  )
                 ORDER BY placement.task_id, placement.project_id
                 LIMIT 30
             ) candidate

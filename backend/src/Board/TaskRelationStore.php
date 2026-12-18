@@ -4,8 +4,9 @@ declare(strict_types=1);
 
 namespace App\Board;
 
-use Doctrine\DBAL\ArrayParameterType;
+use App\Database\Sql;
 use Doctrine\DBAL\Connection;
+use Doctrine\DBAL\Exception\UniqueConstraintViolationException;
 
 final class TaskRelationStore
 {
@@ -19,7 +20,7 @@ final class TaskRelationStore
         LEFT JOIN task ON task.id = matches.target_id
         LEFT JOIN visible_placements placement ON placement.task_id = task.id
         LEFT JOIN board_section section ON section.project_id = placement.project_id AND section.id = placement.section_id
-        ORDER BY matches.exact_reference DESC NULLS LAST, task.id, placement.project_id
+        ORDER BY matches.exact_reference DESC, task.id, placement.project_id
         SQL;
 
     public function __construct(private Connection $db, private TaskSubtaskStore $subtasks)
@@ -28,7 +29,7 @@ final class TaskRelationStore
 
     public function list(int $taskId, int $accountId): ?array
     {
-        $rows = $this->db->fetchAllAssociative(TaskVisibility::CTE.<<<'SQL'
+        $rows = $this->db->fetchAllAssociative(TaskVisibility::forTask($this->db).<<<'SQL'
             , incident AS (
                 SELECT id AS relation_id, kind, first_task_id, second_task_id AS target_id
                 FROM task_relation WHERE first_task_id = :task_id
@@ -63,7 +64,7 @@ final class TaskRelationStore
 
     public function candidates(int $taskId, int $accountId, string $query, string $numericReference): ?array
     {
-        $rows = $this->db->fetchAllAssociative(TaskVisibility::CTE.<<<'SQL'
+        $rows = $this->db->fetchAllAssociative(TaskVisibility::forTask($this->db).<<<'SQL'
             , matches AS (
                 SELECT target.id AS target_id, NULL AS relation_id, NULL AS kind, NULL AS first_task_id,
                        reference_match.exact_reference
@@ -72,13 +73,14 @@ final class TaskRelationStore
                 JOIN visible_tasks allowed ON allowed.task_id <> anchor.id
                 JOIN task target ON target.id = allowed.task_id AND target.archived_at IS NULL
                 CROSS JOIN LATERAL (
-                    SELECT target.id::text = :numeric_reference OR EXISTS (
+                    SELECT CONCAT(target.id) = :numeric_reference OR EXISTS (
                         SELECT 1 FROM visible_placements placement WHERE placement.task_id = target.id
-                          AND lower(placement.code || '-' || target.id) = lower(:query)
+                          AND placement.code IS NOT NULL
+                          AND lower(CONCAT(placement.code, '-', target.id)) = lower(:query)
                     ) AS exact_reference
                 ) reference_match
                 WHERE :query <> ''
-                  AND (reference_match.exact_reference OR strpos(lower(target.name), lower(:query)) > 0)
+                  AND (reference_match.exact_reference OR POSITION(LOWER(:query) IN LOWER(target.name)) > 0)
                 AND NOT EXISTS (
                     SELECT 1 FROM task_relation link
                     WHERE link.first_task_id = LEAST(anchor.id, target.id)
@@ -108,26 +110,39 @@ final class TaskRelationStore
 
     public function wouldCycle(int $blocker, int $blocked): bool
     {
-        return false !== $this->db->fetchOne(<<<'SQL'
-            WITH RECURSIVE dependencies AS NOT MATERIALIZED (
+        $mysql = Sql::isMysql($this->db);
+        $hint = $mysql ? '' : 'NOT MATERIALIZED ';
+        $recursionHint = $mysql ? '/*+ SET_VAR(cte_max_recursion_depth = 4294967295) */' : '';
+
+        return false !== $this->db->fetchOne(<<<SQL
+            WITH RECURSIVE dependencies AS {$hint}(
                 SELECT first_task_id AS source, second_task_id AS target FROM task_relation WHERE kind = 'blocks'
                 UNION ALL
                 SELECT second_task_id, first_task_id FROM task_relation WHERE kind = 'waits_for'
             ), reachable(task_id) AS (
-                SELECT CAST(:blocked AS int)
+                SELECT id FROM task WHERE id = :blocked
                 UNION
                 SELECT dependencies.target FROM dependencies JOIN reachable ON dependencies.source = reachable.task_id
             )
-            SELECT 1 FROM reachable WHERE task_id = :blocker
+            SELECT $recursionHint 1 FROM reachable WHERE task_id = :blocker
             SQL, ['blocker' => $blocker, 'blocked' => $blocked]);
     }
 
     public function add(int $taskId, int $targetId, TaskRelationType $type): ?string
     {
-        $id = $this->db->fetchOne(<<<'SQL'
-            INSERT INTO task_relation (first_task_id, second_task_id, kind) VALUES (?, ?, ?)
-            ON CONFLICT (first_task_id, second_task_id) DO NOTHING RETURNING id
-            SQL, [min($taskId, $targetId), max($taskId, $targetId), ($taskId < $targetId ? $type : $type->reverse())->value]);
+        $sql = 'INSERT INTO task_relation (first_task_id, second_task_id, kind) VALUES (?, ?, ?)';
+        if (!Sql::isMysql($this->db)) {
+            $sql .= ' ON CONFLICT (first_task_id, second_task_id) DO NOTHING';
+        }
+        try {
+            $id = Sql::insertId($this->db, $sql, [
+                min($taskId, $targetId),
+                max($taskId, $targetId),
+                ($taskId < $targetId ? $type : $type->reverse())->value,
+            ]);
+        } catch (UniqueConstraintViolationException) {
+            return null;
+        }
 
         return false === $id ? null : (string) $id;
     }

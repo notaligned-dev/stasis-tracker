@@ -6,6 +6,7 @@ namespace App\Project;
 
 use App\Board\TaskFieldValue;
 use App\Board\TaskVisibility;
+use App\Database\Sql;
 use Doctrine\DBAL\Connection;
 
 final class ProjectTaskFields
@@ -29,7 +30,7 @@ final class ProjectTaskFields
             FROM visible_projects visible
             JOIN project ON project.id = visible.id
             JOIN app_user account ON account.id = project.owner_id OR EXISTS (
-                SELECT 1 FROM project_member member WHERE member.project_id = project.id AND member.user_id = account.id
+                SELECT 1 FROM project_member membership WHERE membership.project_id = project.id AND membership.user_id = account.id
             )
             WHERE project.id = :project_id
             ORDER BY lower(account.login), account.id
@@ -45,10 +46,13 @@ final class ProjectTaskFields
         }
         $options = 'choice' === $type ? self::options($options, []) : [];
 
-        return self::definition($this->connection->fetchAssociative(
-            'INSERT INTO project_task_field (project_id, name, type, options) VALUES (?, ?, ?, ?) RETURNING id, name, type, options',
-            [$projectId, self::name($name), $type, json_encode($options, JSON_THROW_ON_ERROR)],
-        ));
+        $field = ['name' => self::name($name), 'type' => $type, 'options' => json_encode($options, JSON_THROW_ON_ERROR)];
+        $id = Sql::insertId($this->connection,
+            'INSERT INTO project_task_field (project_id, name, type, options) VALUES (?, ?, ?, ?)',
+            [$projectId, $field['name'], $field['type'], $field['options']],
+        );
+
+        return self::definition($field + ['id' => $id]);
     }
 
     public function rename(int $projectId, string $key, mixed $name, mixed $options = null): ?array
@@ -61,7 +65,7 @@ final class ProjectTaskFields
 
         return $this->connection->transactional(function () use ($projectId, $id, $name, $options): ?array {
             $stored = $this->connection->fetchAssociative(
-                'SELECT id, type, options FROM project_task_field WHERE project_id = ? AND id = ? FOR NO KEY UPDATE',
+                'SELECT id, type, options FROM project_task_field WHERE project_id = ? AND id = ?'.Sql::writeLock($this->connection),
                 [$projectId, $id],
             );
             if (false === $stored) {

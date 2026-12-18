@@ -1,0 +1,26 @@
+parameters:
+    env(POSTGRES_PORT): '5432'
+    env(POSTGRES_SERVER_VERSION): '17.12'
+
+doctrine:
+    dbal:
+        driver: pdo_pgsql
+        host: '%env(POSTGRES_HOST)%'
+        port: '%env(int:POSTGRES_PORT)%'
+        dbname: '%env(POSTGRES_DB)%'
+        user: '%env(POSTGRES_USER)%'
+        password: '%env(POSTGRES_PASSWORD)%'
+        server_version: '%env(POSTGRES_SERVER_VERSION)%'
+
+doctrine_migrations:
+    migrations_paths:
+        DoctrineMigrations: '%kernel.project_dir%/migrations'
+
+when@test:
+    doctrine:
+        dbal:
+            host: '%env(TEST_POSTGRES_HOST)%'
+            port: 5432
+            dbname: stasis_test
+            user: stasis_test
+            password: stasis_test

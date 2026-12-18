@@ -1,8 +1,8 @@
 # Техническая карта Stasis Tracker
 
-- **Код.** `backend/` — HTTP API на Symfony с PostgreSQL. `frontend/` — Vue и TypeScript. `cli/` — клиент того же API. [Права и API](project-access.md) · [История задачи](task-history-ui.md)
-- **Рабочая установка.** Compose-проект `stasis-tracker`, адрес `http://127.0.0.1:8080/`, том `stasis-tracker_postgres_data`. [Установка и обновление](installation.md) · [Резервное копирование и восстановление](backup-and-restore.md)
-- **PHP-хостинг.** Версионный архив, установка на отдельном HTTPS-домене с PostgreSQL и подключение выпуска через GitHub Actions. [Инструкция](web-hosting.md)
+- **Код.** `backend/` — HTTP API на Symfony с PostgreSQL 17 и MySQL 8.4. `frontend/` — Vue и TypeScript. `cli/` — клиент того же API. [Права и API](project-access.md) · [История задачи](task-history-ui.md)
+- **Рабочая установка.** Compose-проект `stasis-tracker` с PostgreSQL 17, адрес `http://127.0.0.1:8080/`, том `stasis-tracker_postgres_data`. [Установка и обновление](installation.md) · [Резервное копирование и восстановление](backup-and-restore.md)
+- **PHP-хостинг.** Версионный архив для отдельного HTTPS-сайта с PostgreSQL 17 или MySQL 8.4. Для новой установки используется физический public_html и соседний приватный каталог внутри папки сайта. Прежняя схема с симлинком поддерживается при обновлении. Публикация через GitHub Actions включается отдельно. [Инструкция](web-hosting.md)
 - **Учётные записи.** Вход по логину, одноразовые приглашения после настройки SMTP и восстановление по письму. На рабочей установке SMTP и обработчик почты выключены. [Настройка и команды оператора](installation.md#приглашения-и-восстановление-доступа) · [Откат SA-3](backup-and-restore.md#откат-выпуска-sa-3) · [Превью](design/sa-3-overview.png)
 - **Подзадачи.** Внутренние задачи открываются по глобальному ID, могут получить своё размещение и следуют за родителем при архивировании и удалении. [Сценарии, CLI и API](task-subtasks.md) · [Превью](design/sa-6-overview.png) · [Откат](backup-and-restore.md#откат-sa-6)
 - **Связанные задачи.** В панели и на постоянной странице можно выбрать тип и задачу в одной строке. Зависимость отображается с обеих сторон. Связи видны при доступе к обеим задачам. [Права и API](project-access.md#связанные-задачи) · [Превью](design/sa-107-add.png) · [Откат](backup-and-restore.md#откат-sa-107)

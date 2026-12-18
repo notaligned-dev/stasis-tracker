@@ -1,18 +1,7 @@
-parameters:
-    env(POSTGRES_PORT): '5432'
-    env(POSTGRES_SERVER_VERSION): '17.12'
-
 doctrine:
     dbal:
         # Board, history and account access tables are managed by SQL migrations.
         schema_filter: '~^(?!(board_section|task|task_placement|task_subtask|task_relation|task_history|account_link|account_recovery_job|account_recovery_rate)$)~'
-        driver: pdo_pgsql
-        host: '%env(POSTGRES_HOST)%'
-        port: '%env(int:POSTGRES_PORT)%'
-        dbname: '%env(POSTGRES_DB)%'
-        user: '%env(POSTGRES_USER)%'
-        password: '%env(POSTGRES_PASSWORD)%'
-        server_version: '%env(POSTGRES_SERVER_VERSION)%'
         profiling_collect_backtrace: '%kernel.debug%'
     orm:
         validate_xml_mapping: true
@@ -26,11 +15,6 @@ doctrine:
                 is_bundle: false
                 dir: '%kernel.project_dir%/src/Entity'
                 prefix: 'App\Entity'
-
-when@test:
-    doctrine:
-        dbal:
-            host: '%env(TEST_POSTGRES_HOST)%'
 
 when@prod:
     doctrine:

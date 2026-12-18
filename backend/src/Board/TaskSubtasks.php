@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace App\Board;
 
+use App\Database\Sql;
 use Doctrine\DBAL\Connection;
 
 final class TaskSubtasks
@@ -28,8 +29,8 @@ final class TaskSubtasks
                 return 'subtask_unavailable';
             }
 
-            $childId = (int) $this->connection->fetchOne(
-                'INSERT INTO task (name, description) VALUES (?, ?) RETURNING id', [$name, $description],
+            $childId = (int) Sql::insertId($this->connection,
+                'INSERT INTO task (name, description) VALUES (?, ?)', [$name, $description],
             );
             $this->store->add($parentId, $childId);
             $this->history->record($childId, $accountId, TaskHistoryOperation::SubtaskCreated, null, null,

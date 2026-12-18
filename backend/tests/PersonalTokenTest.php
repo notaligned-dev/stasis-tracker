@@ -23,7 +23,7 @@ final class PersonalTokenTest extends WebTestCase
         $this->browser = self::createClient();
         $this->application = new Application($this->browser->getKernel());
         $this->connection = self::getContainer()->get(Connection::class);
-        self::assertSame(['stasis_test', 'stasis_test'], $this->connection->fetchNumeric('SELECT current_database(), current_user'));
+        self::assertSame(['stasis_test', 'stasis_test'], TestDatabase::identity($this->connection));
         $this->command('doctrine:migrations:migrate', ['--no-interaction' => true, '--allow-no-migration' => true])->assertCommandIsSuccessful();
     }
 

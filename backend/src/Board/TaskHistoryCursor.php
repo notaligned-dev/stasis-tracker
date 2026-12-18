@@ -8,7 +8,7 @@ final class TaskHistoryCursor
 {
     public static function encode(int $taskId, int $accountId, string $createdAt, int $rank): string
     {
-        $time = (new \DateTimeImmutable($createdAt))->setTimezone(new \DateTimeZone('UTC'))->format('YmdHis.u');
+        $time = (new \DateTimeImmutable($createdAt, new \DateTimeZone('UTC')))->setTimezone(new \DateTimeZone('UTC'))->format('YmdHis.u');
 
         return $taskId.'-'.$accountId.'-'.$time.'-'.$rank;
     }

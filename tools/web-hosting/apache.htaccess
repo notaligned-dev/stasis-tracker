@@ -1,9 +1,6 @@
 CGIPassAuth On
 RewriteEngine On
 
-RewriteCond %{HTTPS} !=on
-RewriteRule ^ - [F,END]
-
 RewriteCond %{REQUEST_FILENAME} -f
 RewriteRule ^assets/ - [END]
 

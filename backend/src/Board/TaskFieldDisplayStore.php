@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace App\Board;
 
+use App\Database\Sql;
 use Doctrine\DBAL\Connection;
 
 final class TaskFieldDisplayStore
@@ -26,11 +27,12 @@ final class TaskFieldDisplayStore
     /** @param list<string> $keys */
     public function replace(int $projectId, int $accountId, string $view, array $keys): void
     {
-        $this->connection->executeStatement(<<<'SQL'
+        $upsert = Sql::isMysql($this->connection)
+            ? 'AS incoming ON DUPLICATE KEY UPDATE field_keys = incoming.field_keys'
+            : 'ON CONFLICT (account_id, project_id, view_kind) DO UPDATE SET field_keys = EXCLUDED.field_keys';
+        $this->connection->executeStatement(<<<SQL
             INSERT INTO project_view_field_display (project_id, account_id, view_kind, field_keys)
-            VALUES (?, ?, ?, ?)
-            ON CONFLICT (account_id, project_id, view_kind)
-            DO UPDATE SET field_keys = EXCLUDED.field_keys
+            VALUES (?, ?, ?, ?) $upsert
             SQL, [$projectId, $accountId, $view, json_encode($keys, JSON_THROW_ON_ERROR)]);
     }
 }

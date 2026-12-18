@@ -66,6 +66,39 @@ class WorkflowTests(unittest.TestCase):
 
 
 class TargetsTests(unittest.TestCase):
+    def test_physical_target_preflights_and_uses_site_relative_paths(self):
+        target = {
+            "host": "127.0.0.1",
+            "port": 2201,
+            "user": "fixture",
+            "host_key": "ssh-ed25519 YWJj",
+            "key_secret": "STASIS_DEPLOY_KEY_1",
+            "site": "sites/docs.fixture",
+        }
+        revision = "a" * 40
+        digest = "b" * 64
+        with patch.dict(os.environ, {"STASIS_DEPLOY_KEY_1": "synthetic"}):
+            for invalid in ("", "/sites/site", "sites/../other", "site;true", "sites/public_html/other"):
+                with self.subTest(invalid=invalid), patch.dict(os.environ, {
+                    "STASIS_HOSTS": json.dumps({"team": {**target, "site": invalid}}),
+                }), self.assertRaisesRegex(SystemExit, "Invalid site path"):
+                    send.configuration("team")
+            with patch.dict(os.environ, {"STASIS_HOSTS": json.dumps({"team": target})}):
+                self.assertEqual(send.configuration("team"), [("team", target)])
+            archive = Path("release/stasis-web.tar.gz")
+            with patch.object(send.subprocess, "run") as process:
+                send.send("team", target, archive, revision, digest, "3", "1")
+                preflight, upload, release = [call.args[0] for call in process.call_args_list]
+                self.assertEqual(preflight[0], "ssh")
+                self.assertIn(f"--check-upload sites/docs.fixture stasis-team {revision} - 3 1", preflight[-1])
+                self.assertEqual(upload[0], "scp")
+                self.assertEqual(upload[-1], f"fixture@127.0.0.1:sites/docs.fixture/stasis-team/incoming/{revision}-3-1.tar.gz")
+                self.assertTrue(release[-1].endswith("3 1 sites/docs.fixture"))
+            with patch.object(send.subprocess, "run", side_effect=subprocess.CalledProcessError(1, ["ssh"])) as process:
+                with self.assertRaises(subprocess.CalledProcessError):
+                    send.send("team", target, archive, revision, digest, "3", "1")
+                process.assert_called_once()
+
     def test_same_package_selection_and_first_failure(self):
         targets = {
             name: {

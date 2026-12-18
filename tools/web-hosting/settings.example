@@ -1,15 +1,23 @@
 # Copy to shared/.env.local, chmod 600, and fill on the host.
-APP_ENV=prod
-APP_DEBUG=0
 APP_SECRET=
 STASIS_HOST=tracker.example.com
-DEFAULT_URI=https://tracker.example.com/
-POSTGRES_HOST=
-POSTGRES_PORT=5432
-POSTGRES_SERVER_VERSION=17
-POSTGRES_DB=
-POSTGRES_USER=
-POSTGRES_PASSWORD=
+STASIS_DB_DRIVER=pgsql
+
+# Uncomment and fill this block for PostgreSQL 17.
+# POSTGRES_HOST=
+# POSTGRES_PORT=5432
+# POSTGRES_SERVER_VERSION=17
+# POSTGRES_DB=
+# POSTGRES_USER=
+# POSTGRES_PASSWORD=
+
+# Set STASIS_DB_DRIVER=mysql and fill only this block for MySQL 8.4.
+# MYSQL_HOST=
+# MYSQL_PORT=3306
+# MYSQL_SERVER_VERSION=8.4.0
+# MYSQL_DB=
+# MYSQL_USER=
+# MYSQL_PASSWORD=
+
 STASIS_SMTP_DSN=
 STASIS_MAIL_FROM=
-STASIS_PUBLIC_URL=https://tracker.example.com/

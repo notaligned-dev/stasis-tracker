@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace App\Board;
 
 use App\Project\ProjectTaskFields;
+use App\Database\Sql;
 use Doctrine\DBAL\ArrayParameterType;
 use Doctrine\DBAL\Connection;
 
@@ -25,7 +26,8 @@ final class TaskFieldStore
         }
         // Access is checked for the task. Its fields come from all its placements
         // and from previously filled fields that stay attached after removal.
-        $rows = $this->connection->fetchAllAssociative(TaskVisibility::ACCESS.<<<'SQL'
+        $integer = Sql::isMysql($this->connection) ? 'SIGNED' : 'int';
+        $rows = $this->connection->fetchAllAssociative(TaskVisibility::access($this->connection).<<<SQL
             ,
             selected AS (
                 SELECT task.id, task.deadline
@@ -53,7 +55,7 @@ final class TaskFieldStore
             LEFT JOIN task_field_value value ON value.task_id = selected.id AND value.field_id = field.id
             LEFT JOIN visible_projects visible_project ON field.type = 'member' AND visible_project.id = field.project_id
             LEFT JOIN project ON project.id = visible_project.id
-            LEFT JOIN app_user assigned ON assigned.id = CASE WHEN visible_project.id IS NOT NULL THEN CAST(value.value AS int) END
+            LEFT JOIN app_user assigned ON assigned.id = CASE WHEN visible_project.id IS NOT NULL THEN CAST(value.value AS $integer) END
             LEFT JOIN project_member assignment ON assignment.project_id = project.id AND assignment.user_id = assigned.id
             ORDER BY selected.id, field.id
             SQL, ['task_ids' => $taskIds, 'owner_id' => $accountId, 'member_id' => $accountId],
@@ -108,9 +110,11 @@ final class TaskFieldStore
             return;
         }
         $fieldId = (int) substr($key, strlen('field_'));
+        $upsert = Sql::isMysql($this->connection)
+            ? ' AS incoming ON DUPLICATE KEY UPDATE value = incoming.value'
+            : ' ON CONFLICT (task_id, field_id) DO UPDATE SET value = EXCLUDED.value';
         $this->connection->executeStatement(
-            'INSERT INTO task_field_value (task_id, field_id, value) VALUES (?, ?, ?)
-             ON CONFLICT (task_id, field_id) DO UPDATE SET value = EXCLUDED.value',
+            'INSERT INTO task_field_value (task_id, field_id, value) VALUES (?, ?, ?)'.$upsert,
             [$taskId, $fieldId, $value],
         );
     }

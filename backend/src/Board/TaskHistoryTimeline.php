@@ -48,7 +48,7 @@ final class TaskHistoryTimeline
         return [
             'operation' => $row['operation'],
             'author' => ['id' => (int) $row['author_id'], 'login' => $row['login']],
-            'createdAt' => (new \DateTimeImmutable($row['created_at']))
+            'createdAt' => (new \DateTimeImmutable($row['created_at'], new \DateTimeZone('UTC')))
                 ->setTimezone(new \DateTimeZone('UTC'))
                 ->format('Y-m-d\TH:i:s.uP'),
             'project' => $project,

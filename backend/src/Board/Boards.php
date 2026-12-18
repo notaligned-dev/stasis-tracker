@@ -2,6 +2,7 @@
 
 namespace App\Board;
 
+use App\Database\Sql;
 use Doctrine\DBAL\ArrayParameterType;
 use Doctrine\DBAL\Connection;
 use Doctrine\DBAL\ParameterType;
@@ -48,7 +49,7 @@ final class Boards
     public function findTaskPlacements(int $taskId, int $accountId): array
     {
         return $this->connection->fetchAllAssociative(
-            TaskVisibility::CTE.<<<'SQL'
+            TaskVisibility::forTask($this->connection).<<<'SQL'
              SELECT task.name, task.description, task.archived_at, task.completed, placement.project_id, placement.project_name,
                     placement.code, section.id AS section_id, section.name AS section_name, placement.position,
                     CASE WHEN task.archived_at IS NOT NULL AND placement.project_id IS NOT NULL AND NOT EXISTS (
@@ -72,10 +73,9 @@ final class Boards
     {
         return $this->connection->transactional(function () use ($projectId, $name): array {
             $this->lockBoard($projectId);
-            $id = $this->connection->fetchOne(
+            $id = Sql::insertId($this->connection,
                 'INSERT INTO board_section (project_id, name, position)
-                 SELECT ?, ?, COALESCE(MAX(position) + 1, 0) FROM board_section WHERE project_id = ?
-                 RETURNING id',
+                 SELECT ?, ?, COALESCE(MAX(position) + 1, 0) FROM board_section WHERE project_id = ?',
                 [$projectId, $name, $projectId],
             );
 
@@ -98,8 +98,8 @@ final class Boards
                 return null;
             }
 
-            $id = (int) $this->connection->fetchOne(
-                'INSERT INTO task (name, description) VALUES (?, ?) RETURNING id',
+            $id = (int) Sql::insertId($this->connection,
+                'INSERT INTO task (name, description) VALUES (?, ?)',
                 [$name, $description],
             );
             $position = $this->appendTask($projectId, $sectionId, $id);
@@ -140,30 +140,34 @@ final class Boards
         }
 
         // Access to the source can change while the target board is locked by another writer.
-        $position = $this->connection->fetchOne(TaskVisibility::EDITABLE.<<<'SQL'
-            INSERT INTO task_placement (project_id, task_id, section_id, position)
-            SELECT target.id, editable_task.id, :section_id, (
-            SQL."\n".self::NEXT_POSITION."\n".<<<'SQL'
-            )
-            FROM editable_task
-            JOIN visible_projects target ON target.id = :project_id
-            WHERE CAST(:source_project_id AS int) IS NULL OR EXISTS (
+        $sourceCheck = null === $sourceProjectId ? '' : <<<'SQL'
+            WHERE EXISTS (
                 SELECT 1 FROM visible_placements source
                 WHERE source.task_id = editable_task.id AND source.project_id = :source_project_id
             )
-            RETURNING position
-            SQL, TaskVisibility::parameters($taskId, $authorId) + [
-                'project_id' => $projectId,
-                'section_id' => $sectionId,
-                'source_project_id' => $sourceProjectId,
-            ]);
-        if (false === $position) {
+            SQL;
+        $select = 'SELECT target.id, editable_task.id, :section_id, ('.self::NEXT_POSITION.')'.<<<SQL
+
+            FROM editable_task
+            JOIN visible_projects target ON target.id = :project_id
+            $sourceCheck
+            SQL;
+        $insert = Sql::insertSelect($this->connection,
+            'INSERT INTO task_placement (project_id, task_id, section_id, position)',
+            TaskVisibility::editable($this->connection),
+            $select,
+        );
+        $inserted = $this->connection->executeStatement($insert, TaskVisibility::parameters($taskId, $authorId) + [
+            'project_id' => $projectId,
+            'section_id' => $sectionId,
+        ] + (null === $sourceProjectId ? [] : ['source_project_id' => $sourceProjectId]));
+        if (0 === $inserted) {
             return 'task_not_found';
         }
 
         $task['id'] = $taskId;
         $task['sectionId'] = $sectionId;
-        $task['position'] = (int) $position;
+        $task['position'] = $this->placementPosition($projectId, $taskId);
         $this->history->record($taskId, $authorId, TaskHistoryOperation::PlacementAdded, $projectId, null, $this->placement($task));
 
         return $task;
@@ -280,7 +284,7 @@ final class Boards
     {
         if (false === $this->connection->fetchOne(
             'SELECT task.id FROM task JOIN task_placement AS placement ON placement.task_id = task.id
-             WHERE placement.project_id = ? AND task.id = ? AND task.archived_at IS NULL FOR NO KEY UPDATE OF task',
+             WHERE placement.project_id = ? AND task.id = ? AND task.archived_at IS NULL'.Sql::writeLock($this->connection, 'task'),
             [$projectId, $taskId],
         )) {
             return null;
@@ -293,7 +297,7 @@ final class Boards
     private function lockBoard(int $projectId): void
     {
         // Serialize placement writes on a board. Cross-board operations take an existing task lock first.
-        $this->connection->fetchOne('SELECT id FROM project WHERE id = ? FOR NO KEY UPDATE', [$projectId]);
+        $this->connection->fetchOne('SELECT id FROM project WHERE id = ?'.Sql::writeLock($this->connection), [$projectId]);
     }
 
     private function sectionExists(int $projectId, int $sectionId): bool
@@ -339,26 +343,72 @@ final class Boards
                 $positions[$taskId] = $position++;
             }
         }
-        // The deferrable unique constraint checks the final positions after this single statement.
+        $changesJson = json_encode($changes, JSON_THROW_ON_ERROR);
+        if (Sql::isMysql($this->connection)) {
+            $this->writeMysqlOrder($projectId, $changesJson, max($positions));
+
+            return $positions;
+        }
+
+        // PostgreSQL checks the final positions after this single statement.
         $this->connection->executeStatement(
             'UPDATE task_placement AS placement
              SET section_id = new_order.section_id, position = new_order.position
              FROM json_to_recordset(CAST(? AS json)) AS new_order(task_id int, section_id int, position int)
              WHERE placement.project_id = ? AND placement.task_id = new_order.task_id
                AND (placement.section_id, placement.position) IS DISTINCT FROM (new_order.section_id, new_order.position)',
-            [json_encode($changes, JSON_THROW_ON_ERROR), $projectId],
+            [$changesJson, $projectId],
         );
 
         return $positions;
     }
 
+    private function writeMysqlOrder(int $projectId, string $changes, int $lastFinalPosition): void
+    {
+        $lastPosition = (int) $this->connection->fetchOne(
+            'SELECT MAX(position) FROM task_placement WHERE project_id = ?', [$projectId],
+        );
+        $stagingStart = max($lastPosition, $lastFinalPosition) + 1;
+        $update = <<<'SQL'
+            UPDATE task_placement placement
+            JOIN JSON_TABLE(?, '$[*]' COLUMNS (
+                ordinal FOR ORDINALITY,
+                task_id INT PATH '$.task_id',
+                section_id INT PATH '$.section_id',
+                position BIGINT PATH '$.position'
+            )) new_order ON placement.task_id = new_order.task_id
+            SQL;
+
+        // InnoDB checks uniqueness row by row. Move changed rows above all occupied and final slots
+        // before writing the final positions. Both writes are covered by the same board lock and transaction.
+        $this->connection->executeStatement($update.<<<'SQL'
+
+            SET placement.position = ? + new_order.ordinal
+            WHERE placement.project_id = ?
+              AND (placement.section_id <> new_order.section_id OR placement.position <> new_order.position)
+            SQL, [$changes, $stagingStart, $projectId]);
+        $this->connection->executeStatement($update.<<<'SQL'
+
+            SET placement.section_id = new_order.section_id, placement.position = new_order.position
+            WHERE placement.project_id = ? AND placement.position >= ?
+            SQL, [$changes, $projectId, $stagingStart]);
+    }
+
     private function appendTask(int $projectId, int $sectionId, int $taskId): int
     {
-        return (int) $this->connection->fetchOne(
+        $this->connection->executeStatement(
             'INSERT INTO task_placement (project_id, task_id, section_id, position)
-             SELECT :project_id, :task_id, :section_id, ('.self::NEXT_POSITION.')
-             RETURNING position',
+             SELECT :project_id, :task_id, :section_id, ('.self::NEXT_POSITION.')',
             ['project_id' => $projectId, 'task_id' => $taskId, 'section_id' => $sectionId],
+        );
+
+        return $this->placementPosition($projectId, $taskId);
+    }
+
+    private function placementPosition(int $projectId, int $taskId): int
+    {
+        return (int) $this->connection->fetchOne(
+            'SELECT position FROM task_placement WHERE project_id = ? AND task_id = ?', [$projectId, $taskId],
         );
     }
 

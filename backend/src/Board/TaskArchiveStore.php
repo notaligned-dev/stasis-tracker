@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace App\Board;
 
+use App\Database\Sql;
 use Doctrine\DBAL\Connection;
 
 final class TaskArchiveStore
@@ -46,9 +47,9 @@ final class TaskArchiveStore
 
     public function lockArchiveState(int $taskId, int $accountId): string|null|false
     {
-        return $this->connection->fetchOne(TaskVisibility::CTE.<<<'SQL'
-            SELECT task.archived_at FROM task JOIN visible_task ON visible_task.task_id = task.id FOR NO KEY UPDATE OF task
-            SQL, TaskVisibility::parameters($taskId, $accountId));
+        return $this->connection->fetchOne(TaskVisibility::forTask($this->connection).<<<'SQL'
+            SELECT task.archived_at FROM task JOIN visible_task ON visible_task.task_id = task.id
+            SQL.Sql::writeLock($this->connection, 'task'), TaskVisibility::parameters($taskId, $accountId));
     }
 
     public function lockPlacementBoards(int $taskId): void
@@ -56,13 +57,13 @@ final class TaskArchiveStore
         // Use the same board locks as reordering while the task lock freezes placement membership.
         $this->connection->fetchFirstColumn(
             'SELECT project.id FROM project JOIN task_placement placement ON placement.project_id = project.id
-             WHERE placement.task_id = ? ORDER BY project.id FOR NO KEY UPDATE OF project', [$taskId],
+             WHERE placement.task_id = ? ORDER BY project.id'.Sql::writeLock($this->connection, 'project'), [$taskId],
         );
     }
 
     public function lockForDeletion(int $taskId, int $accountId): bool
     {
-        return false !== $this->connection->fetchOne(TaskVisibility::CTE.<<<'SQL'
+        return false !== $this->connection->fetchOne(TaskVisibility::forTask($this->connection).<<<'SQL'
             SELECT task.id FROM task JOIN visible_task ON visible_task.task_id = task.id FOR UPDATE OF task
             SQL, TaskVisibility::parameters($taskId, $accountId));
     }
@@ -77,13 +78,13 @@ final class TaskArchiveStore
     public function setArchived(int $taskId, bool $archived): void
     {
         $this->connection->executeStatement(
-            $archived ? 'UPDATE task SET archived_at = statement_timestamp() WHERE id = ?' : 'UPDATE task SET archived_at = NULL WHERE id = ?',
+            $archived ? 'UPDATE task SET archived_at = '.Sql::statementTime($this->connection).' WHERE id = ?' : 'UPDATE task SET archived_at = NULL WHERE id = ?',
             [$taskId],
         );
     }
 
     public static function archiveDate(string $date): string
     {
-        return (new \DateTimeImmutable($date))->setTimezone(new \DateTimeZone('UTC'))->format('Y-m-d\TH:i:s.uP');
+        return (new \DateTimeImmutable($date, new \DateTimeZone('UTC')))->setTimezone(new \DateTimeZone('UTC'))->format('Y-m-d\TH:i:s.uP');
     }
 }

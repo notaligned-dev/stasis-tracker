@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace App\Board;
 
+use App\Database\Sql;
 use Doctrine\DBAL\Connection;
 
 final class TaskCommentStore
@@ -14,7 +15,7 @@ final class TaskCommentStore
 
     public function list(int $taskId, int $accountId): ?array
     {
-        $rows = $this->connection->fetchAllAssociative(TaskVisibility::CTE.<<<'SQL'
+        $rows = $this->connection->fetchAllAssociative(TaskVisibility::forTask($this->connection).<<<'SQL'
 
             SELECT comment.id, comment.author_id, account.login, comment.created_at, comment.text, comment.source
             FROM visible_task
@@ -38,21 +39,24 @@ final class TaskCommentStore
             }
 
             // The first placement can remove inherited access while this writer waits for the task lock.
-            $row = $this->connection->fetchAssociative(TaskVisibility::EDITABLE.<<<'SQL'
-                ,
-                inserted AS (
-                    INSERT INTO task_comment (task_id, author_id, text, source)
-                    SELECT id, :author_id, :text, :source FROM editable_task
-                    RETURNING id, author_id, created_at, text, source
-                )
-                SELECT inserted.*, account.login
-                FROM inserted
-                JOIN app_user account ON account.id = inserted.author_id
-                SQL, TaskVisibility::parameters($taskId, $accountId) + [
+            $insert = Sql::insertSelect($this->connection,
+                'INSERT INTO task_comment (task_id, author_id, text, source)',
+                TaskVisibility::editable($this->connection),
+                'SELECT id, :author_id, :text, :source FROM editable_task',
+            );
+            $id = Sql::insertId($this->connection, $insert, TaskVisibility::parameters($taskId, $accountId) + [
                 'author_id' => $accountId,
                 'text' => $text,
                 'source' => $source->value,
             ]);
+            if (false === $id) {
+                return null;
+            }
+            $row = $this->connection->fetchAssociative(
+                'SELECT comment.id, comment.author_id, account.login, comment.created_at, comment.text, comment.source
+                 FROM task_comment comment JOIN app_user account ON account.id = comment.author_id WHERE comment.id = ?',
+                [$id],
+            );
 
             return false === $row ? null : $this->commentData($row);
         });
@@ -63,7 +67,7 @@ final class TaskCommentStore
         return [
             'id' => (int) $row['id'],
             'author' => ['id' => (int) $row['author_id'], 'login' => $row['login']],
-            'createdAt' => (new \DateTimeImmutable($row['created_at']))
+            'createdAt' => (new \DateTimeImmutable($row['created_at'], new \DateTimeZone('UTC')))
                 ->setTimezone(new \DateTimeZone('UTC'))
                 ->format('Y-m-d\TH:i:s.uP'),
             'text' => $row['text'],

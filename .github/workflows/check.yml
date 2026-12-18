@@ -21,6 +21,7 @@ jobs:
           persist-credentials: false
       - run: |
           docker compose run --build --rm backend-test php bin/phpunit
+          docker compose run --build --rm backend-mysql-test php bin/phpunit
           docker compose run --rm --no-deps --workdir /checks \
             --volume "$PWD/tools/web-hosting:/checks/tools/web-hosting:ro" backend-test \
             bash tools/web-hosting/tests/public-lock.sh
@@ -36,6 +37,10 @@ jobs:
       - run: |
           bash -n tools/web-hosting/deploy.sh
           bash -n tools/web-hosting/build.sh
+          bash -n tools/web-hosting/check-host.sh
           python3 -m py_compile tools/web-hosting/send.py
           python3 -B tools/web-hosting/tests/test_release.py
           bash tools/web-hosting/tests/deploy-interruption.sh
+          bash tools/web-hosting/tests/deploy-physical.sh
+          awk '/^APACHE$/{exit} found{print} /<<.APACHE./{found=1}' tools/web-hosting/check-host.sh |
+            cmp tools/web-hosting/apache.htaccess -

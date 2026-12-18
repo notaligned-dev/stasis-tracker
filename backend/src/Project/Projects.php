@@ -3,6 +3,7 @@
 namespace App\Project;
 
 use App\Board\Boards;
+use App\Database\Sql;
 use App\Entity\Project;
 use App\Entity\ProjectSection;
 use App\Entity\User;
@@ -69,9 +70,12 @@ final class Projects
 
     public function addMember(Project $project, User $member): void
     {
-        // PostgreSQL handles concurrent invitations and retries using the composite key.
-        $this->manager->getConnection()->executeStatement(
-            'INSERT INTO project_member (project_id, user_id) VALUES (?, ?) ON CONFLICT (project_id, user_id) DO NOTHING',
+        $db = $this->manager->getConnection();
+        $duplicate = Sql::isMysql($db)
+            ? ' ON DUPLICATE KEY UPDATE user_id = project_member.user_id'
+            : ' ON CONFLICT (project_id, user_id) DO NOTHING';
+        $db->executeStatement(
+            'INSERT INTO project_member (project_id, user_id) VALUES (?, ?)'.$duplicate,
             [$project->getId(), $member->getId()],
         );
     }

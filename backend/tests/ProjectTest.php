@@ -4,6 +4,8 @@ namespace App\Tests;
 
 use App\Board\Boards;
 use App\Board\TaskHistory;
+use App\Board\TaskSubtaskStore;
+use App\Database\Sql;
 use App\Entity\User;
 use Doctrine\DBAL\Connection;
 use Doctrine\DBAL\DriverManager;
@@ -31,7 +33,7 @@ final class ProjectTest extends WebTestCase
     {
         $this->browser = self::createClient();
         $this->connection = self::getContainer()->get(Connection::class);
-        self::assertSame(['stasis_test', 'stasis_test'], $this->connection->fetchNumeric('SELECT current_database(), current_user'));
+        self::assertSame(['stasis_test', 'stasis_test'], TestDatabase::identity($this->connection));
 
         $application = new Application($this->browser->getKernel());
         $migration = new CommandTester($application->find('doctrine:migrations:migrate'));
@@ -189,7 +191,10 @@ final class ProjectTest extends WebTestCase
             'GET', $path.'/candidates?query='.rawurlencode($query), 200, headers: $actor,
         );
 
-        foreach (['404', 'Q-987654', 'ID 987654', '000987654', '0', '000'] as $title) {
+        self::assertSame($target, $search((string) $target, $member)[0]['id'] ?? null);
+        self::assertSame([], $search('-'.$target, $member));
+
+        foreach (['404', 'Q-987654', 'ID 987654', '000987654', '0', '000', '-'.$target] as $title) {
             $this->request('PATCH', '/api/tasks/'.$target, 200, ['name' => $title], $owner);
             $found = $search($title, $member);
             self::assertContains($target, array_column($found, 'id'), $title);
@@ -268,13 +273,13 @@ final class ProjectTest extends WebTestCase
 
         $db = $this->connection;
         $observer = DriverManager::getConnection($db->getParams());
-        $writerPid = $db->fetchOne('SELECT pg_backend_pid()');
+        $writerPid = TestDatabase::connectionId($db);
         $workerCode = <<<'PHP'
             require 'vendor/autoload.php';
             [$params, $accountId, $from, $to, $type] = json_decode(stream_get_contents(STDIN), true, flags: JSON_THROW_ON_ERROR);
             $db = Doctrine\DBAL\DriverManager::getConnection($params);
-            $db->executeStatement("SET statement_timeout = '10s'");
-            echo $db->fetchOne('SELECT pg_backend_pid()'), PHP_EOL;
+            App\Tests\TestDatabase::setWorkerTimeout($db);
+            echo App\Tests\TestDatabase::connectionId($db), PHP_EOL;
             $service = new App\Board\TaskRelations($db,
                 new App\Board\TaskRelationStore($db, new App\Board\TaskSubtaskStore($db)), new App\Board\TaskHistory($db));
             echo json_encode($service->add($from, $to, App\Board\TaskRelationType::from($type), $accountId), JSON_THROW_ON_ERROR);
@@ -309,7 +314,7 @@ final class ProjectTest extends WebTestCase
             self::assertTrue(ctype_digit($workerPid), 'Unexpected worker output: '.$workerPid);
             $deadline = microtime(true) + 5;
             do {
-                $blocked = (bool) $observer->fetchOne('SELECT CAST(? AS int) = ANY(pg_blocking_pids(?))', [$writerPid, (int) $workerPid]);
+                $blocked = TestDatabase::blocks($observer, $writerPid, (int) $workerPid);
                 if (!$blocked) {
                     usleep(20_000);
                 }
@@ -461,13 +466,13 @@ final class ProjectTest extends WebTestCase
         $child = $this->createBoardTask($project, $section, 'Одна подзадача', $owner);
         $params = $this->connection->getParams();
         $observer = DriverManager::getConnection($params);
-        $writerPid = $this->connection->fetchOne('SELECT pg_backend_pid()');
+        $writerPid = TestDatabase::connectionId($this->connection);
         $workerCode = <<<'PHP'
             require 'vendor/autoload.php';
             [$params, $accountId, $parent, $child] = json_decode(stream_get_contents(STDIN), true, flags: JSON_THROW_ON_ERROR);
             $db = Doctrine\DBAL\DriverManager::getConnection($params);
-            $db->executeStatement("SET statement_timeout = '10s'");
-            echo $db->fetchOne('SELECT pg_backend_pid()'), PHP_EOL;
+            App\Tests\TestDatabase::setWorkerTimeout($db);
+            echo App\Tests\TestDatabase::connectionId($db), PHP_EOL;
             $history = new App\Board\TaskHistory($db);
             $service = new App\Board\TaskSubtasks($db, new App\Board\TaskSubtaskStore($db), $history, new App\Board\Boards($db, $history));
             echo json_encode($service->link($parent, $child, $accountId), JSON_THROW_ON_ERROR);
@@ -475,7 +480,7 @@ final class ProjectTest extends WebTestCase
         $worker = null;
         $this->connection->beginTransaction();
         try {
-            $this->connection->executeQuery('SELECT pg_advisory_xact_lock(1870111, 6)');
+            (new TaskSubtaskStore($this->connection))->lockStructure();
             $this->connection->insert('task_subtask', ['parent_id' => $first, 'child_id' => $child]);
             $worker = proc_open([PHP_BINARY, '-r', $workerCode], [
                 0 => ['pipe', 'r'], 1 => ['pipe', 'w'], 2 => ['redirect', 1],
@@ -488,7 +493,7 @@ final class ProjectTest extends WebTestCase
             self::assertTrue(ctype_digit($workerPid), 'Unexpected worker output: '.$workerPid);
             $deadline = microtime(true) + 5;
             do {
-                $blocked = (bool) $observer->fetchOne('SELECT CAST(? AS int) = ANY(pg_blocking_pids(?))', [$writerPid, (int) $workerPid]);
+                $blocked = TestDatabase::blocks($observer, $writerPid, (int) $workerPid);
                 if (!$blocked) {
                     usleep(20_000);
                 }
@@ -1245,13 +1250,13 @@ final class ProjectTest extends WebTestCase
 
         $params = $this->connection->getParams();
         $observer = DriverManager::getConnection($params);
-        $writerPid = $this->connection->fetchOne('SELECT pg_backend_pid()');
+        $writerPid = TestDatabase::connectionId($this->connection);
         $workerCode = <<<'PHP'
             require 'vendor/autoload.php';
             [$params, $ownerId, $taskId, $confirmation] = json_decode(stream_get_contents(STDIN), true, flags: JSON_THROW_ON_ERROR);
             $db = Doctrine\DBAL\DriverManager::getConnection($params);
-            $db->executeStatement("SET statement_timeout = '10s'");
-            echo $db->fetchOne('SELECT pg_backend_pid()'), PHP_EOL;
+            App\Tests\TestDatabase::setWorkerTimeout($db);
+            echo App\Tests\TestDatabase::connectionId($db), PHP_EOL;
             $user = new App\Entity\User('deletion-worker');
             (new ReflectionProperty($user, 'id'))->setValue($user, $ownerId);
             $subtasks = new App\Board\TaskSubtaskStore($db);
@@ -1274,7 +1279,7 @@ final class ProjectTest extends WebTestCase
             self::assertTrue(ctype_digit($workerPid), 'Unexpected worker output: '.$workerPid);
             $deadline = microtime(true) + 5;
             do {
-                $blocked = (bool) $observer->fetchOne('SELECT CAST(? AS int) = ANY(pg_blocking_pids(?))', [$writerPid, (int) $workerPid]);
+                $blocked = TestDatabase::blocks($observer, $writerPid, (int) $workerPid);
                 if (!$blocked) {
                     usleep(20_000);
                 }
@@ -1373,11 +1378,10 @@ final class ProjectTest extends WebTestCase
             'old_values' => null,
             'new_values' => ['name' => 'Задача с историей', 'description' => '', 'sectionId' => $section, 'position' => 0],
         ]], $this->taskHistory($taskId));
-        self::assertTrue((bool) $this->connection->fetchOne(
-            "SELECT created_at BETWEEN statement_timestamp() - interval '1 minute' AND statement_timestamp()
-             FROM task_history WHERE task_id = ?",
-            [$taskId],
-        ));
+        $created = new \DateTimeImmutable($this->connection->fetchOne(
+            'SELECT created_at FROM task_history WHERE task_id = ?', [$taskId],
+        ), new \DateTimeZone('UTC'));
+        self::assertLessThan(60, abs(time() - $created->getTimestamp()));
     }
 
     public function testTaskHistoryRecordsSharedEditsAndPlacementChangesOnlyOnce(): void
@@ -1488,8 +1492,14 @@ final class ProjectTest extends WebTestCase
         $events = $this->taskHistory($taskId);
         $taskCount = $this->connection->fetchOne('SELECT count(*) FROM task');
 
+        $mysql = Sql::isMysql($this->connection);
+        $check = 'author_id <> '.(int) $authorId;
+        if ($mysql) {
+            $latestTime = $this->connection->fetchOne('SELECT MAX(created_at) FROM task_history WHERE author_id = ?', [$authorId]);
+            $check .= ' OR created_at <= '.$this->connection->quote($latestTime);
+        }
         $this->connection->executeStatement(
-            'ALTER TABLE task_history ADD CONSTRAINT test_reject_history CHECK (author_id <> '.(int) $authorId.') NOT VALID',
+            'ALTER TABLE task_history ADD CONSTRAINT test_reject_history CHECK ('.$check.')'.($mysql ? '' : ' NOT VALID'),
         );
         try {
             $this->browser->catchExceptions(false);
@@ -1502,9 +1512,9 @@ final class ProjectTest extends WebTestCase
             ] as [$method, $path, $fields]) {
                 try {
                     $this->browser->request($method, $path, server: $owner + ['CONTENT_TYPE' => 'application/json'], content: json_encode($fields, JSON_THROW_ON_ERROR));
-                    self::fail('PostgreSQL must reject the history insert for '.$method.' '.$path);
+                    self::fail('The database must reject the history insert for '.$method.' '.$path);
                 } catch (DriverException $error) {
-                    self::assertSame('23514', $error->getSQLState());
+                    self::assertSame($mysql ? 'HY000' : '23514', $error->getSQLState());
                     self::assertStringContainsString('test_reject_history', $error->getMessage());
                 }
             }
@@ -1620,7 +1630,7 @@ final class ProjectTest extends WebTestCase
             $this->request('PATCH', $source, 200, ['name' => 'Edit '.$i], $owner);
             $this->request('PATCH', $second.'/tasks/'.$task.'/placement', 200, ['sectionId' => $hiddenColumns[$i % 2]['id']], $owner);
         }
-        $this->connection->update('task_history', ['created_at' => '2026-12-01T10:00:00.654321+00:00'], ['task_id' => $task]);
+        $this->connection->update('task_history', ['created_at' => '2026-12-01 10:00:00.654321'], ['task_id' => $task]);
 
         $firstPage = $this->request('GET', $path, 200, headers: $member);
         self::assertSame(array_map(fn ($i) => 'Edit '.$i, range(21, 2)), array_map(fn ($event) => $event['newValues']['name'], $firstPage['events']));
@@ -2046,13 +2056,13 @@ final class ProjectTest extends WebTestCase
 
         $params = $this->connection->getParams();
         $observer = DriverManager::getConnection($params);
-        $writerPid = (int) $this->connection->fetchOne('SELECT pg_backend_pid()');
+        $writerPid = TestDatabase::connectionId($this->connection);
         $workerCode = <<<'PHP'
             require 'vendor/autoload.php';
             [$params, $operation, $memberId, $child] = json_decode(stream_get_contents(STDIN), true, flags: JSON_THROW_ON_ERROR);
             $db = Doctrine\DBAL\DriverManager::getConnection($params);
-            $db->executeStatement("SET statement_timeout = '10s'");
-            echo $db->fetchOne('SELECT pg_backend_pid()'), PHP_EOL;
+            App\Tests\TestDatabase::setWorkerTimeout($db);
+            echo App\Tests\TestDatabase::connectionId($db), PHP_EOL;
             $history = new App\Board\TaskHistory($db);
             $result = match ($operation) {
                 'comment' => (new App\Board\TaskCommentStore($db))->create($child, $memberId, 'Текст после ожидания', App\Board\TaskCommentSource::Api),
@@ -2087,7 +2097,7 @@ final class ProjectTest extends WebTestCase
             self::assertTrue(ctype_digit($workerPid), 'Unexpected worker output: '.$workerPid);
             $deadline = microtime(true) + 5;
             do {
-                $blocked = (bool) $observer->fetchOne('SELECT CAST(? AS int) = ANY(pg_blocking_pids(?))', [$writerPid, (int) $workerPid]);
+                $blocked = TestDatabase::blocks($observer, $writerPid, (int) $workerPid);
                 if (!$blocked) {
                     usleep(20_000);
                 }
@@ -2163,14 +2173,14 @@ final class ProjectTest extends WebTestCase
         $params = $this->connection->getParams();
         $observer = DriverManager::getConnection($params);
         $ownerBoards = new Boards($observer, new TaskHistory($observer));
-        $writerPid = (int) $this->connection->fetchOne('SELECT pg_backend_pid()');
+        $writerPid = TestDatabase::connectionId($this->connection);
         $workerCode = <<<'PHP'
             require 'vendor/autoload.php';
             [$params, $operation, $parent, $child, $memberId, $projectId, $sectionId] =
                 json_decode(stream_get_contents(STDIN), true, flags: JSON_THROW_ON_ERROR);
             $db = Doctrine\DBAL\DriverManager::getConnection($params);
-            $db->executeStatement("SET statement_timeout = '10s'");
-            echo $db->fetchOne('SELECT pg_backend_pid()'), PHP_EOL;
+            App\Tests\TestDatabase::setWorkerTimeout($db);
+            echo App\Tests\TestDatabase::connectionId($db), PHP_EOL;
             $history = new App\Board\TaskHistory($db);
             $service = new App\Board\TaskSubtasks($db, new App\Board\TaskSubtaskStore($db), $history, new App\Board\Boards($db, $history));
             $result = 'place' === $operation
@@ -2182,7 +2192,7 @@ final class ProjectTest extends WebTestCase
         $worker = null;
         $this->connection->beginTransaction();
         try {
-            $this->connection->fetchOne('SELECT id FROM project WHERE id = ? FOR NO KEY UPDATE', [$targetId]);
+            $this->connection->fetchOne('SELECT id FROM project WHERE id = ?'.Sql::writeLock($this->connection), [$targetId]);
             $worker = proc_open([PHP_BINARY, '-r', $workerCode], [
                 0 => ['pipe', 'r'], 1 => ['pipe', 'w'], 2 => ['redirect', 1],
             ], $pipes, dirname(__DIR__));
@@ -2194,14 +2204,14 @@ final class ProjectTest extends WebTestCase
             self::assertTrue(ctype_digit($workerPid), 'Unexpected worker output: '.$workerPid);
             $deadline = microtime(true) + 5;
             do {
-                $blocked = (bool) $observer->fetchOne('SELECT CAST(? AS int) = ANY(pg_blocking_pids(?))', [$writerPid, (int) $workerPid]);
+                $blocked = TestDatabase::blocks($observer, $writerPid, (int) $workerPid);
                 if (!$blocked) {
                     usleep(20_000);
                 }
             } while (!$blocked && microtime(true) < $deadline);
             self::assertTrue($blocked, 'Placement must wait for the target project after checking the source.');
 
-            $observer->executeStatement("SET statement_timeout = '3s'");
+            TestDatabase::setWorkerTimeout($observer, 3);
             if ('place' === $operation) {
                 self::assertSame(['id' => $parent], $ownerBoards->removePlacement($sourceId, $parent, $ownerId));
             } else {
@@ -2273,13 +2283,13 @@ final class ProjectTest extends WebTestCase
         $before = $readerBoards->read($projectId);
         $historySql = 'SELECT count(*) FROM task_history WHERE task_id = ?';
         $previousCount = $reader->fetchOne($historySql, [$a]);
-        $writerPid = $this->connection->fetchOne('SELECT pg_backend_pid()');
+        $writerPid = TestDatabase::connectionId($this->connection);
         $workerCode = <<<'PHP'
             require 'vendor/autoload.php';
             $params = json_decode(stream_get_contents(STDIN), true, flags: JSON_THROW_ON_ERROR);
             $db = Doctrine\DBAL\DriverManager::getConnection($params);
-            $db->executeStatement("SET statement_timeout = '10s'");
-            echo $db->fetchOne('SELECT pg_backend_pid()'), PHP_EOL;
+            App\Tests\TestDatabase::setWorkerTimeout($db);
+            echo App\Tests\TestDatabase::connectionId($db), PHP_EOL;
             $boards = new App\Board\Boards($db, new App\Board\TaskHistory($db));
             echo json_encode($boards->{$argv[1]}(...json_decode($argv[2], true, flags: JSON_THROW_ON_ERROR)), JSON_THROW_ON_ERROR);
             PHP;
@@ -2303,12 +2313,12 @@ final class ProjectTest extends WebTestCase
             $pid = (int) $ready;
             $deadline = microtime(true) + 5;
             do {
-                $blocked = (bool) $reader->fetchOne('SELECT CAST(? AS int) = ANY(pg_blocking_pids(?))', [$writerPid, $pid]);
+                $blocked = TestDatabase::blocks($reader, $writerPid, $pid);
                 if (!$blocked) {
                     usleep(20_000);
                 }
             } while (!$blocked && microtime(true) < $deadline);
-            self::assertTrue($blocked, 'The second PostgreSQL connection must wait for the first writer.');
+            self::assertTrue($blocked, 'The second database connection must wait for the first writer.');
             self::assertSame($before, $readerBoards->read($projectId), 'Uncommitted ordering must be invisible.');
             self::assertSame($previousCount, $reader->fetchOne($historySql, [$a]), 'Uncommitted events must be invisible.');
             $this->connection->commit();

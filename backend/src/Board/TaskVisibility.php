@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace App\Board;
 
+use App\Database\Sql;
 use Doctrine\DBAL\Connection;
 
 final class TaskVisibility
@@ -15,21 +16,21 @@ final class TaskVisibility
             FROM project
             WHERE project.owner_id = :owner_id OR EXISTS (
                 SELECT 1
-                FROM project_member member
-                WHERE member.project_id = project.id AND member.user_id = :member_id
+                FROM project_member membership
+                WHERE membership.project_id = project.id AND membership.user_id = :member_id
             )
         )
         SQL;
 
-    public const ACCESS = self::PROJECTS.<<<'SQL'
+    private const ACCESS = <<<'SQL'
         ,
-        visible_placements AS NOT MATERIALIZED (
+        visible_placements AS %1$s(
             SELECT placement.task_id, placement.project_id, placement.section_id, placement.position,
                    visible_projects.name AS project_name, visible_projects.code
             FROM task_placement placement
             JOIN visible_projects ON visible_projects.id = placement.project_id
         ),
-        visible_tasks AS NOT MATERIALIZED (
+        visible_tasks AS %1$s(
             SELECT DISTINCT task_id FROM visible_placements
             UNION
             SELECT link.child_id
@@ -39,38 +40,55 @@ final class TaskVisibility
         )
         SQL;
 
-    public const CTE = self::ACCESS.<<<'SQL'
+    private const TASK = <<<'SQL'
         , visible_task AS (
             SELECT task_id FROM visible_tasks WHERE task_id = :task_id
         )
         SQL;
 
-    public static function parameters(int $taskId, int $accountId): array
-    {
-        return ['task_id' => $taskId, 'owner_id' => $accountId, 'member_id' => $accountId];
-    }
-
-    public const EDITABLE = self::CTE.<<<'SQL'
+    private const EDITABLE = <<<'SQL'
         , editable_task AS (
             SELECT task.id FROM task JOIN visible_task ON visible_task.task_id = task.id
             WHERE task.archived_at IS NULL
         )
         SQL;
 
+    public static function access(Connection $db): string
+    {
+        $hint = Sql::isMysql($db) ? '' : 'NOT MATERIALIZED ';
+
+        return self::PROJECTS.sprintf(self::ACCESS, $hint);
+    }
+
+    public static function forTask(Connection $db): string
+    {
+        return self::access($db).self::TASK;
+    }
+
+    public static function editable(Connection $db): string
+    {
+        return self::forTask($db).self::EDITABLE;
+    }
+
+    public static function parameters(int $taskId, int $accountId): array
+    {
+        return ['task_id' => $taskId, 'owner_id' => $accountId, 'member_id' => $accountId];
+    }
+
     /** The caller must recheck write access in a new statement after obtaining this lock. */
     public static function lockVisibleTaskForWrite(Connection $connection, int $taskId, int $accountId): bool
     {
-        return false !== $connection->fetchOne(self::CTE.<<<'SQL'
+        return false !== $connection->fetchOne(self::forTask($connection).<<<'SQL'
             SELECT task.id FROM task JOIN visible_task ON visible_task.task_id = task.id
-            WHERE task.archived_at IS NULL FOR NO KEY UPDATE OF task
-            SQL, self::parameters($taskId, $accountId));
+            WHERE task.archived_at IS NULL
+            SQL.Sql::writeLock($connection, 'task'), self::parameters($taskId, $accountId));
     }
 
     /** @return array<int, bool> Project IDs and access, for internal permission decisions. */
     public static function placementAccess(Connection $connection, int $taskId, int $accountId): array
     {
         return array_map(static fn ($allowed): bool => (bool) $allowed, $connection->fetchAllKeyValue(self::PROJECTS.<<<'SQL'
-            SELECT placement.project_id, CAST(visible_projects.id IS NOT NULL AS int)
+            SELECT placement.project_id, visible_projects.id IS NOT NULL
             FROM task_placement placement LEFT JOIN visible_projects ON visible_projects.id = placement.project_id
             WHERE placement.task_id = :task_id ORDER BY placement.project_id
             SQL, self::parameters($taskId, $accountId)));

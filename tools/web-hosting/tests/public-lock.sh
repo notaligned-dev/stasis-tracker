@@ -1,7 +1,9 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-gateway=$(realpath -- "${1:-$(dirname -- "$0")/../public.php}")
+hosting=$(dirname -- "$0")/..
+gateway=$(realpath -- "${1:-$hosting/public.php}")
+sed -n '/^CGIPassAuth On$/,/^APACHE$/p' "$hosting/check-host.sh" | sed '$d' | cmp -- "$hosting/apache.htaccess" -
 fixture=$(mktemp -d)
 requestPid=
 deployPid=
@@ -59,8 +61,10 @@ namespace {
         }
     }
 
-    $_SERVER['HTTP_HOST'] = 'tracker.test';
-    $_SERVER['HTTPS'] = 'on';
+    $_SERVER['HTTP_HOST'] = getenv('STASIS_TEST_HOST') ?: 'tracker.test';
+    $_SERVER['HTTPS'] = getenv('STASIS_TEST_HTTPS') ?: 'on';
+    $_SERVER['HTTP_X_FORWARDED_PROTO'] = 'https';
+    $_SERVER['HTTP_FORWARDED'] = 'proto=https';
     $_SERVER['REQUEST_METHOD'] = $argv[1];
     $_SERVER['REQUEST_URI'] = $argv[2];
     $_SERVER['SCRIPT_FILENAME'] = __DIR__.'/current/public/index.php';
@@ -167,4 +171,11 @@ deployPid=
 assertResult "$(php request.php GET '/api/projects')" "$(printf 'Runtime %s\nHTTP 200' "$b")"
 assertResult "$(STASIS_TEST_LEGACY_RELEASE=$b php request.php GET '/api/projects')" "$(printf 'Runtime %s\nHTTP 200' "$b")"
 assertResult "$(STASIS_TEST_LEGACY_RELEASE=$a php request.php GET '/api/projects')" 'HTTP 503'
-echo 'Request lock spans release selection and runtime. Only exact GET health crosses maintenance.'
+assertResult "$(STASIS_TEST_HTTPS=1 php request.php GET '/api/health')" "$(printf 'Runtime %s\nHTTP 200' "$b")"
+for path in '/' '/api/health' '/api/auth/login'; do
+    assertResult "$(STASIS_TEST_HTTPS=off php request.php GET "$path")" 'HTTP 400'
+done
+assertResult "$(STASIS_TEST_HTTPS=off php request.php POST '/api/auth/login')" 'HTTP 400'
+assertResult "$(STASIS_TEST_HOST=other.test php request.php GET '/api/health')" 'HTTP 400'
+[[ ! -e shared/login-rate.json ]]
+echo 'Request lock and exact health exemption preserved. PHP requires server HTTPS and the configured host.'
