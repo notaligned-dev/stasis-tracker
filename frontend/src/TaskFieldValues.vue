@@ -3,8 +3,11 @@ import { computed, onBeforeUnmount, onMounted, ref, useId, watch } from 'vue'
 import { listTaskFields, ProjectRequestError, type TaskField } from './projectApi'
 import { fieldDisplayValue } from './taskFieldDisplay'
 import type { TaskFieldWrite } from './taskFieldWrites'
+import DurationFieldEditor from './DurationFieldEditor.vue'
+import MemberFieldEditor from './MemberFieldEditor.vue'
 
-const props = defineProps<{ taskId: number; initial?: TaskField[]; write?: TaskFieldWrite; readOnly?: boolean }>()
+const props = defineProps<{ taskId: number; initial?: TaskField[]; write?: TaskFieldWrite; readOnly?: boolean
+  persist?: (taskId: number, field: TaskField, value: string | null) => Promise<boolean> }>()
 const emit = defineEmits<{
   values: [taskId: number, fields: TaskField[]]
   save: [taskId: number, field: TaskField, value: string | null]
@@ -22,7 +25,7 @@ const controller = new AbortController()
 
 function show(values: TaskField[]) {
   fields.value = values
-  drafts.value = Object.fromEntries(values.map(field => [field.key, field.value ?? '']))
+  drafts.value = Object.fromEntries(values.map(field => [field.key, field.type === 'number' ? fieldDisplayValue(field) : field.value ?? '']))
   const change = props.write?.change
   if (change) drafts.value[change.field.key] = change.value ?? ''
 }
@@ -50,7 +53,7 @@ function save(field: TaskField, value: string | null) {
 }
 
 function commit(field: TaskField, event: Event) {
-  const input = event.target as HTMLInputElement
+  const input = event.target as HTMLInputElement | HTMLSelectElement
   if (input.validity.badInput) return
   save(field, input.value || null)
 }
@@ -62,6 +65,7 @@ watch(() => props.write, (write, previous) => {
     message.value = ''
   } else if (previous?.pending) {
     message.value = 'Значение поля «' + previous.change.field.name + '» сохранено.'
+    if (!props.initial) void load()
   }
 })
 onMounted(() => { if (!props.initial) void load() })
@@ -72,16 +76,31 @@ onBeforeUnmount(() => controller.abort())
   <section class="task-field-values" :class="{ 'read-only-fields': readOnly }" :aria-labelledby="id" :aria-busy="pending">
     <h3 :id="id">Поля задачи</h3>
     <div v-for="field in fields" :key="field.key" class="task-field-row">
-      <component :is="readOnly ? 'span' : 'label'" class="task-field-label" :for="readOnly ? undefined : id + '-' + field.key">
+      <component :is="readOnly || field.unavailable ? 'span' : 'label'" class="task-field-label" :for="readOnly || field.unavailable ? undefined : id + '-' + field.key">
         {{ field.name }}
         <small v-if="fields.some(other => other.name === field.name && other.key !== field.key)">{{ field.key }}</small>
       </component>
-      <span v-if="readOnly" class="task-field-value">{{ fieldDisplayValue(field) || '—' }}</span>
-      <div v-else class="task-field-control" :class="{ 'can-clear': field.value !== null, 'date-control': field.type === 'date' }">
-        <input :id="id + '-' + field.key" v-model="drafts[field.key]" :type="field.type" lang="ru"
+      <span v-if="readOnly || field.unavailable" class="task-field-value">
+        {{ fieldDisplayValue(field) || '—' }}
+        <small v-if="field.formerMember">Больше не в проекте</small>
+      </span>
+      <DurationFieldEditor v-else-if="field.type === 'duration' && persist" :trigger-id="id + '-' + field.key"
+        :field-name="field.name" :value="field.value" :disabled="pending" :persist="value => persist!(taskId, field, value)" />
+      <div v-else class="task-field-control" :class="{ 'can-clear': field.value !== null, 'date-control': field.type === 'date',
+        'choice-control': field.type === 'choice', 'member-control': field.type === 'member' }">
+        <MemberFieldEditor v-if="field.type === 'member'" :trigger-id="id + '-' + field.key" :field="field"
+          :disabled="pending" @select="save(field, $event)" />
+        <select v-else-if="field.type === 'choice'" :id="id + '-' + field.key" :value="field.value ?? ''" :disabled="pending"
+          @change="commit(field, $event)">
+          <option value="">Не выбрано</option>
+          <option v-for="option in field.options?.filter(option => !option.retired || option.id === field.value)"
+            :key="option.id" :value="option.id" :disabled="option.retired">{{ option.label }}</option>
+        </select>
+        <input v-else :id="id + '-' + field.key" v-model="drafts[field.key]" :type="field.type === 'date' ? 'date' : 'text'" lang="ru"
+          :inputmode="field.type === 'number' ? 'decimal' : undefined"
           :min="field.type === 'date' ? '0001-01-01' : undefined"
           :max="field.type === 'date' ? '9999-12-31' : undefined"
-          :aria-disabled="pending" :readonly="pending" :placeholder="field.type === 'text' ? 'Введите значение' : undefined"
+          :aria-disabled="pending" :readonly="pending" :placeholder="field.type === 'date' ? undefined : field.type === 'number' ? 'Введите число' : 'Введите значение'"
           @change="commit(field, $event)" @keydown.enter.prevent="($event.target as HTMLInputElement).blur()"
           @keydown.esc="($event.target as HTMLInputElement).blur()">
         <button v-if="field.value !== null" class="task-field-clear" type="button" :disabled="pending"
@@ -123,6 +142,12 @@ h3 { margin: 0 0 0.25rem; font-size: 1rem; }
 
 .task-field-control { position: relative; min-width: 0; width: min(100%, 17.5rem); }
 
+.task-field-value small { display: block; color: var(--color-muted); font-weight: 400; }
+.task-field-control select {
+  width: 100%; min-height: 2.4rem; border: 1px solid var(--color-field-border);
+  border-radius: .45rem; color: var(--color-text); background: var(--color-surface);
+  font: inherit; font-size: .875rem; padding-inline: .65rem 2.25rem;
+}
 .task-field-control input {
   display: block;
   width: 100%;
@@ -153,7 +178,8 @@ input::placeholder { color: var(--color-muted); opacity: 1; }
   cursor: pointer;
 }
 
-.date-control .task-field-clear { inset-inline-end: 1.75rem; }
+.date-control .task-field-clear, .choice-control .task-field-clear { inset-inline-end: 1.35rem; }
+.member-control .task-field-clear { inset: 0 1.35rem auto auto; min-height: 2.2rem; }
 .task-field-clear:hover:not(:disabled) { color: var(--color-accent); }
 .field-load { margin: 0; color: var(--color-muted); }
 .field-status { position: absolute; width: 1px; height: 1px; clip-path: inset(50%); overflow: hidden; }
@@ -161,6 +187,6 @@ input::placeholder { color: var(--color-muted); opacity: 1; }
 @media (max-width: 46rem) {
   .task-field-values { --field-label-size: minmax(0, 31%); }
   .task-field-values.read-only-fields { --field-label-size: minmax(0, 40%); }
-  .task-field-control input { min-height: 2.65rem; }
+  .task-field-control input, .task-field-control select { min-height: 2.65rem; }
 }
 </style>

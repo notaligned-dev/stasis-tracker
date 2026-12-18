@@ -51,7 +51,7 @@ final class BoardCommand extends ApiCommand
             $this->addOption('layout', null, InputOption::VALUE_REQUIRED, 'Режим: board или list');
             $this->addOption('sort', null, InputOption::VALUE_REQUIRED, 'manual, id-asc, name-asc, deadline-asc или deadline-desc');
             $this->addOption('filter', null, InputOption::VALUE_REQUIRED | InputOption::VALUE_IS_ARRAY,
-                'Условие поле:оператор:значение. Например, section:is:2 или deadline:on-or-before:2026-12-24');
+                'Условие поле:оператор:значение, например section:is:2, field_7:lte:3 или field_8:is:me');
             $this->addOption('saved-view', null, InputOption::VALUE_REQUIRED, 'Открыть доступное сохранённое представление по имени');
             $this->addOption('saved-view-id', null, InputOption::VALUE_REQUIRED, 'Открыть представление по ID при совпадающих именах');
         }

@@ -12,6 +12,8 @@ use Symfony\Component\Console\Input\InputOption;
 
 final class TaskFieldCommand extends ApiCommand
 {
+    private const TYPES = ['text', 'date', 'number', 'member', 'choice', 'duration'];
+
     public const ACTIONS = [
         'projects:fields' => 'Показать определения полей задач проекта',
         'projects:field-create' => 'Создать поле задач в проекте',
@@ -33,13 +35,15 @@ final class TaskFieldCommand extends ApiCommand
             $this->addArgument('key', InputArgument::REQUIRED, 'Постоянный ключ поля');
         }
         if ('projects:field-create' === $this->action) {
-            $this->addArgument('type', InputArgument::REQUIRED, 'Тип поля: text или date');
+            $this->addArgument('type', InputArgument::REQUIRED, 'Тип поля: text, date, number, member, choice, duration');
         }
         if (in_array($this->action, ['projects:field-create', 'projects:field-rename'], true)) {
             $this->addArgument('name', InputArgument::REQUIRED, 'Название поля');
+            $this->addOption('option', null, InputOption::VALUE_REQUIRED | InputOption::VALUE_IS_ARRAY,
+                'Вариант списка: название или id:название для сохранения существующего варианта.');
         }
         if ('tasks:field-set' === $this->action) {
-            $this->addArgument('value', InputArgument::OPTIONAL, 'Значение поля, для даты — ГГГГ-ММ-ДД');
+            $this->addArgument('value', InputArgument::OPTIONAL, 'Дата ГГГГ-ММ-ДД, участник по ID, вариант по ID, длительность например 1ч 30м');
             $this->addOption('clear', null, InputOption::VALUE_NONE, 'Очистить значение');
         }
     }
@@ -53,8 +57,8 @@ final class TaskFieldCommand extends ApiCommand
             'projects:fields', 'tasks:fields' => $this->api->request('GET', $path),
             'projects:field-create' => $this->api->request('POST', $path, 201, [
                 'name' => $input->getArgument('name'), 'type' => $input->getArgument('type'),
-            ]),
-            'projects:field-rename' => $this->api->request('PATCH', $fieldPath, 200, ['name' => $input->getArgument('name')]),
+            ] + $this->options($input)),
+            'projects:field-rename' => $this->api->request('PATCH', $fieldPath, 200, ['name' => $input->getArgument('name')] + $this->options($input)),
             'tasks:field-set' => $this->api->request('PATCH', $fieldPath, 200, ['value' => $this->value($input)]),
         };
         if ($this->isSingleResult()) {
@@ -75,8 +79,21 @@ final class TaskFieldCommand extends ApiCommand
         }
         $lines = [];
         foreach ($fields as $field) {
-            $value = $this->isProjectCommand() ? '' : ' · '.($field['value'] ?? 'Пусто');
+            $label = $field['label'] ?? $field['value'] ?? 'Пусто';
+            if ($field['unavailable'] ?? false) {
+                $label = 'Недоступно';
+            } elseif ($field['formerMember'] ?? false) {
+                $label .= ' (Больше не в проекте)';
+            } elseif ('duration' === $field['type'] && isset($field['value'])) {
+                $label .= ' мин';
+            }
+            $value = $this->isProjectCommand() ? '' : ' · '.$label;
             $lines[] = $field['key'].' · '.$field['name'].' · '.$field['type'].$value;
+            if ($this->isProjectCommand()) {
+                foreach ($field['options'] ?? [] as $option) {
+                    $lines[] = '  '.$option['id'].' · '.$option['label'].(!empty($option['retired']) ? ' (Снят)' : '');
+                }
+            }
         }
 
         return implode(PHP_EOL, $lines);
@@ -95,7 +112,7 @@ final class TaskFieldCommand extends ApiCommand
     private function field(mixed $raw): array
     {
         if (!$raw instanceof \stdClass || !is_string($raw->key ?? null) || !is_string($raw->name ?? null)
-            || !in_array($raw->type ?? null, ['text', 'date'], true)) {
+            || !in_array($raw->type ?? null, self::TYPES, true)) {
             throw new RuntimeException('API вернул JSON полей в неожиданном формате.');
         }
         $field = ['key' => $raw->key, 'name' => $raw->name, 'type' => $raw->type];
@@ -106,7 +123,23 @@ final class TaskFieldCommand extends ApiCommand
             $field['value'] = $raw->value;
         }
 
-        return $field;
+        return $field + array_intersect_key(get_object_vars($raw), array_flip(['options', 'label', 'projectId', 'formerMember', 'unavailable']));
+    }
+
+    private function options(InputInterface $input): array
+    {
+        $values = $input->getOption('option');
+        if (!$values) {
+            return [];
+        }
+
+        return ['options' => array_map(static function (string $value): array {
+            if (1 === preg_match('/\A([a-f0-9]{16}):(.*)\z/s', $value, $parts)) {
+                return ['id' => $parts[1], 'label' => $parts[2]];
+            }
+
+            return ['label' => $value];
+        }, $values)];
     }
 
     private function key(string $key): string

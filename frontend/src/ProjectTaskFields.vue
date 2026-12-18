@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { nextTick, onMounted, ref } from 'vue'
+import { computed, nextTick, onMounted, ref } from 'vue'
 import {
   createProjectTaskField, listProjectTaskFields, ProjectRequestError, renameProjectTaskField,
   type TaskFieldDefinition, type TaskFieldType,
@@ -19,7 +19,12 @@ const saving = ref(false)
 const loadError = ref('')
 const saveError = ref('')
 const notice = ref('')
-const typeLabels = { text: 'Текст', date: 'Дата' }
+const typeLabels: Record<TaskFieldType, string> = { text: 'Текст', date: 'Дата', number: 'Число', member: 'Участник',
+  choice: 'Один из списка', duration: 'Длительность' }
+const options = ref<{ id?: string; label: string }[]>([])
+const validOptions = computed(() => type.value !== 'choice' || (options.value.length > 0
+  && options.value.every(option => option.label.trim())
+  && new Set(options.value.map(option => option.label.trim().toLowerCase())).size === options.value.length))
 
 function handleSession(failure: unknown) {
   if (!(failure instanceof ProjectRequestError)) return false
@@ -47,6 +52,8 @@ async function begin(field: 'new' | TaskFieldDefinition, event: MouseEvent) {
   editing.value = field
   name.value = field === 'new' ? '' : field.name
   type.value = field === 'new' ? 'text' : field.type
+  options.value = field === 'new' ? [{ label: '' }] : (field.options ?? [])
+    .filter(option => !option.retired).map(({ id, label }) => ({ id, label }))
   saveError.value = ''
   notice.value = ''
   await nextTick()
@@ -64,17 +71,18 @@ async function end() {
 async function save() {
   const action = editing.value
   const nextName = name.value.trim()
-  if (!action || saving.value || !nextName) return
+  if (!action || saving.value || !nextName || !validOptions.value) return
+  const choices = type.value === 'choice' ? options.value : undefined
   saving.value = true
   saveError.value = ''
   try {
     if (action === 'new') {
-      fields.value.push(await createProjectTaskField(props.projectId, nextName, type.value, props.accountId))
+      fields.value.push(await createProjectTaskField(props.projectId, nextName, type.value, props.accountId, choices))
       notice.value = 'Поле добавлено.'
     } else {
-      const updated = await renameProjectTaskField(props.projectId, action.key, nextName, props.accountId)
+      const updated = await renameProjectTaskField(props.projectId, action.key, nextName, props.accountId, choices)
       fields.value = fields.value.map(field => field.key === updated.key ? updated : field)
-      notice.value = 'Название поля сохранено.'
+      notice.value = 'Поле сохранено.'
     }
   } catch (failure) {
     if (!handleSession(failure)) {
@@ -119,26 +127,34 @@ onMounted(load)
           <span class="field-type" role="cell">{{ typeLabels[field.type] }}</span>
           <span class="field-key" role="cell"><span class="mobile-key-label">Ключ CLI</span> <code>{{ field.key }}</code></span>
           <span class="field-action" role="cell">
-            <button type="button" class="button" :disabled="saving" :aria-label="'Переименовать: ' + field.name"
-              @click="begin(field, $event)">Переименовать</button>
+            <button type="button" class="button" :disabled="saving"
+              :aria-label="(field.type === 'choice' ? 'Настроить: ' : 'Переименовать: ') + field.name"
+              @click="begin(field, $event)">{{ field.type === 'choice' ? 'Настроить' : 'Переименовать' }}</button>
           </span>
         </div>
       </div>
       <p v-else-if="!editing" class="field-state">Пользовательских полей пока нет.</p>
       <form v-if="editing" class="form-stack field-form" aria-labelledby="field-form-title" @submit.prevent="save">
-        <h4 id="field-form-title">{{ editing === 'new' ? 'Новое поле' : 'Переименовать поле' }}</h4>
+        <h4 id="field-form-title">{{ editing === 'new' ? 'Новое поле' : type === 'choice' ? 'Настроить варианты' : 'Переименовать поле' }}</h4>
         <label>Название <input ref="nameInput" v-model="name" name="name" required :disabled="saving"></label>
-        <fieldset v-if="editing === 'new'" :disabled="saving">
-          <legend>Тип</legend>
-          <div class="field-types">
-            <button v-for="(label, option) in typeLabels" :key="option" class="button" type="button"
-              :aria-pressed="type === option" @click="type = option">{{ label }}</button>
+        <label v-if="editing === 'new'">Тип
+          <select v-model="type" :disabled="saving">
+            <option v-for="(label, option) in typeLabels" :key="option" :value="option">{{ label }}</option>
+          </select>
+        </label>
+        <p v-else class="field-key">Ключ CLI <code>{{ editing.key }}</code> · {{ typeLabels[type] }}</p>
+        <fieldset v-if="type === 'choice'" :disabled="saving">
+          <legend>Варианты</legend>
+          <div v-for="(option, index) in options" :key="option.id ?? index" class="choice-option">
+            <input v-model="option.label" :aria-label="'Вариант ' + (index + 1)" required maxlength="255">
+            <button type="button" class="icon-button" :aria-label="'Убрать вариант ' + (index + 1)"
+              :disabled="options.length === 1" @click="options.splice(index, 1)">×</button>
           </div>
+          <button type="button" class="button" :disabled="options.length >= 40" @click="options.push({ label: '' })">+ Добавить вариант</button>
         </fieldset>
-        <p v-else class="field-key">Ключ CLI <code>{{ editing.key }}</code></p>
         <div class="form-actions">
           <button type="button" class="button" :disabled="saving" @click="end">Отмена</button>
-          <button type="submit" class="button button-primary" :disabled="saving || !name.trim()">
+          <button type="submit" class="button button-primary" :disabled="saving || !name.trim() || !validOptions">
             {{ editing === 'new' ? 'Создать' : 'Сохранить' }}
           </button>
         </div>
@@ -195,9 +211,8 @@ h4 { margin: 0; font-size: 1rem; }
 .field-form label { max-width: 22.5rem; }
 .field-form fieldset { margin: 0; padding: 0; border: 0; }
 .field-form legend { margin-bottom: 0.4rem; color: var(--color-muted); font-size: 0.875rem; }
-.field-types { display: flex; gap: 0.45rem; }
-.field-types button { min-width: 5rem; }
-.field-types button[aria-pressed='true'] { background: var(--color-selected); border-color: var(--color-accent); color: var(--color-accent); }
+.choice-option { display: flex; align-items: center; gap: .35rem; max-width: 26rem; margin-block-end: .35rem; }
+.choice-option input { min-width: 0; flex: 1; }
 .field-form .form-actions { justify-content: flex-end; }
 
 @media (max-width: 46rem) {

@@ -1,8 +1,17 @@
 import type { TaskField } from './projectApi'
+import { formatDuration } from './taskDuration'
 
 export function fieldDisplayValue(field: TaskField): string {
+  if (field.unavailable) return 'Недоступно'
   if (field.value === null) return ''
-  return field.type === 'date' ? field.value.split('-').reverse().join('.') : field.value
+  switch (field.type) {
+    case 'date': return field.value.split('-').reverse().join('.')
+    case 'duration': return formatDuration(Number(field.value))
+    case 'number': return field.value.replace('.', ',')
+    case 'choice': return field.label ?? field.options?.find(option => option.id === field.value)?.label ?? ''
+    case 'member': return field.label ?? 'Удалённый пользователь'
+    default: return field.value
+  }
 }
 
 export function orderedFilledFields(fields: TaskField[] = [], keys: readonly string[]): TaskField[] {

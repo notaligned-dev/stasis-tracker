@@ -16,16 +16,17 @@ export function useTaskFieldWrites(
   onScopeDispose(() => { disposed = true })
 
   async function save(taskId: number, field: TaskField, value: string | null) {
-    if (states.get(taskId)?.pending) return
+    if (states.get(taskId)?.pending) return false
     const change = { field, value }
     states.set(taskId, { change, pending: true })
     try {
       const fields = await saveTaskField(taskId, field.key, value, accountId)
-      if (disposed) return
+      if (disposed) return false
       accept(taskId, fields)
       states.delete(taskId)
+      return true
     } catch (failure) {
-      if (disposed) return
+      if (disposed) return false
       if (failure instanceof ProjectRequestError && (failure.status === 401 || failure.code === 'session_changed')) {
         sessionError(failure)
       }
@@ -34,6 +35,7 @@ export function useTaskFieldWrites(
         ? 'Проверьте значение поля «' + field.name + '».'
         : 'Не удалось сохранить поле «' + field.name + '». Попробуйте ещё раз.'
       states.set(taskId, { change, pending: false, error, retryable: !invalid })
+      return false
     }
   }
 

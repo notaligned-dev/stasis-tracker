@@ -15,6 +15,15 @@ final class TaskFieldDisplay
     public function read(int $projectId, int $accountId): array
     {
         $definitions = $this->definitions($projectId);
+        if (in_array('member', array_column($definitions, 'type'), true)) {
+            $members = $this->fields->memberOptions($projectId, $accountId);
+            foreach ($definitions as &$definition) {
+                if ('member' === $definition['type']) {
+                    $definition['members'] = $members;
+                }
+            }
+            unset($definition);
+        }
         $available = array_column($definitions, 'key');
         $views = ['board' => null, 'list' => null];
         foreach ($this->store->read($projectId, $accountId) as $view => $keys) {

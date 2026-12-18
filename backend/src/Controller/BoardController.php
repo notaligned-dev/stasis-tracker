@@ -78,7 +78,7 @@ final class BoardController
             $fields = $this->taskFields->read($taskIds, $user->getId());
         }
         if (isset($config)) {
-            $board = $this->selection->apply($board, $config, $fields);
+            $board = $this->selection->apply($board, $config, $fields, $user->getId(), $display['definitions']);
         }
         if ($includeFields) {
             foreach ($board['sections'] as &$section) {

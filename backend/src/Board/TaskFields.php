@@ -23,42 +23,48 @@ final class TaskFields
     public function change(int $taskId, int $accountId, string $key, \stdClass $input): ?array
     {
         return $this->connection->transactional(function () use ($taskId, $accountId, $key, $input): ?array {
-            if (!TaskVisibility::lockVisibleTaskForWrite($this->connection, $taskId, $accountId) || null === $fields = $this->list($taskId, $accountId)) {
+            if (!TaskVisibility::lockVisibleTaskForWrite($this->connection, $taskId, $accountId)) {
+                return null;
+            }
+            $this->store->lockDefinition($key);
+            if (null === $fields = $this->list($taskId, $accountId)) {
                 return null;
             }
             $field = array_column($fields, null, 'key')[$key] ?? null;
-            if (null === $field) {
+            if (null === $field || ($field['unavailable'] ?? false)) {
                 throw new \InvalidArgumentException('task_field_not_found');
             }
             if (['value'] !== array_keys(get_object_vars($input))) {
                 throw new \InvalidArgumentException('invalid_field_value');
             }
-            $value = self::value($field['type'], $input->value);
+            $projectId = $field['projectId'] ?? null;
+            if (null !== $projectId && !$this->store->lockMember($projectId, $accountId)) {
+                throw new \InvalidArgumentException('task_field_not_found');
+            }
+            $value = TaskFieldValue::normalize($field['type'], $input->value);
             if ($field['value'] === $value) {
                 return $fields;
             }
+            $option = null === $value ? null : (array_column($field['options'] ?? [], null, 'id')[$value] ?? null);
+            if (null !== $value && (
+                ('choice' === $field['type'] && (null === $option || ($option['retired'] ?? false)))
+                || (null !== $projectId && !$this->store->lockMember($projectId, (int) $value))
+            )) {
+                throw new \InvalidArgumentException('invalid_field_value');
+            }
+
             $this->store->write($taskId, $key, $value);
-            $this->history->record($taskId, $accountId, TaskHistoryOperation::Updated, null, ['field' => $field], [
-                'field' => array_replace($field, ['value' => $value]),
-            ]);
+            $current = $this->list($taskId, $accountId);
+            $updated = array_column($current, null, 'key')[$key];
+            $snapshot = array_flip(['key', 'name', 'type', 'value', 'label']);
+            $scope = null === $projectId ? [] : ['fieldProjectId' => $projectId];
+            $this->history->record($taskId, $accountId, TaskHistoryOperation::Updated, null, [
+                'field' => array_intersect_key($field, $snapshot),
+            ] + $scope, [
+                'field' => array_intersect_key($updated, $snapshot),
+            ] + $scope);
 
-            return $this->list($taskId, $accountId);
+            return $current;
         });
-    }
-
-    private static function value(string $type, mixed $value): ?string
-    {
-        if (null === $value) {
-            return null;
-        }
-        if (!is_string($value) || str_contains($value, "\0")) {
-            throw new \InvalidArgumentException('invalid_field_value');
-        }
-        if ('date' === $type && (1 !== preg_match('/\A([0-9]{4})-([0-9]{2})-([0-9]{2})\z/', $value, $parts)
-            || !checkdate((int) $parts[2], (int) $parts[3], (int) $parts[1]))) {
-            throw new \InvalidArgumentException('invalid_field_value');
-        }
-
-        return '' === $value ? null : $value;
     }
 }

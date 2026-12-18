@@ -1,21 +1,37 @@
 import { computed, onBeforeUnmount, readonly, ref, watch } from 'vue'
+import { formatDuration, parseDuration } from './taskDuration'
 import {
   getBoardSelection, ProjectRequestError, type BoardFilter, type BoardSection, type BoardSort,
   type ProjectBoard, type ProjectView, type SavedProjectView, type TaskFieldDefinition,
 } from './projectApi'
 
 export const defaultSort = (layout: ProjectView): BoardSort => layout === 'board' ? 'manual' : 'id-asc'
-export const sortLabels: Record<BoardSort, string> = {
+export const sortLabels: Record<string, string> = {
   manual: 'Ручной порядок', 'id-asc': 'По ID', 'name-asc': 'По названию',
   'deadline-asc': 'Срок · сначала ближайшие', 'deadline-desc': 'Срок · сначала дальние',
+}
+
+export function boardSortLabel(sort: BoardSort, definitions: TaskFieldDefinition[]): string {
+  const match = /^(field_[0-9]+)-(asc|desc)$/.exec(sort)
+  if (!match) return sortLabels[sort] ?? sort
+  const name = definitions.find(definition => definition.key === match[1])?.name ?? match[1]
+  return name + (match[2] === 'asc' ? ' ↑' : ' ↓')
 }
 
 export function conditionLabel(filter: BoardFilter, sections: BoardSection[], definitions: TaskFieldDefinition[]) {
   if (filter.field === 'completion') return filter.value === 'completed' ? 'Выполненные' : 'Открытые'
   if (filter.field === 'section') return sections.find(section => section.id === filter.value)?.name ?? 'Колонка'
   const field = definitions.find(definition => definition.key === filter.field)
-  const value = field?.type === 'date' ? String(filter.value).split('-').reverse().join('.') : filter.value
-  const operator = ({ 'on-or-before': '≤', 'on-or-after': '≥', contains: '·', is: '=' } as Record<string, string>)[filter.op]
+  let value = String(filter.value)
+  if (field?.type === 'date') value = value.split('-').reverse().join('.')
+  if (field?.type === 'number') value = value.replace('.', ',')
+  if (field?.type === 'duration') {
+    const minutes = parseDuration(value)
+    if (minutes !== null) value = formatDuration(minutes)
+  }
+  if (field?.type === 'choice') value = field.options?.find(option => option.id === value)?.label ?? 'Вариант'
+  if (field?.type === 'member') value = value === 'me' ? 'Я' : (field.members?.find(member => member.id === value)?.label ?? 'Участник')
+  const operator = ({ 'on-or-before': '≤', 'on-or-after': '≥', contains: '·', is: '=', lte: '≤', gte: '≥' } as Record<string, string>)[filter.op]
   return [field?.name, operator, value].join(' ')
 }
 

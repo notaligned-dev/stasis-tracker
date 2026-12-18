@@ -3,9 +3,10 @@ export type ProjectChanges = Partial<ProjectFields & { code: string | null; proj
 export type Project = ProjectFields & { id: number; ownerId: number; code?: string; projectSectionId?: number }
 export type ProjectSection = { id: number; name: string; ownerId: number }
 export type ProjectMember = { id: number; login: string; role: 'owner' | 'member' }
-export type TaskFieldType = 'text' | 'date'
-export type TaskFieldDefinition = { key: string; name: string; type: TaskFieldType }
-export type TaskField = TaskFieldDefinition & { value: string | null }
+export type TaskFieldType = 'text' | 'date' | 'number' | 'member' | 'choice' | 'duration'
+export type TaskFieldOption = { id: string; label: string; retired?: boolean }
+export type TaskFieldDefinition = { key: string; name: string; type: TaskFieldType; options?: TaskFieldOption[]; members?: TaskFieldOption[] }
+export type TaskField = TaskFieldDefinition & { value: string | null; label?: string | null; projectId?: number; unavailable?: boolean; formerMember?: boolean }
 export type BoardTask = ProjectFields & { id: number; sectionId: number; position: number; key?: string; completed?: boolean; fields?: TaskField[]; subtaskCount?: number; parent?: TaskReference }
 export type TaskPlacement = {
   projectId: number
@@ -64,7 +65,7 @@ export type FieldDisplaySettings = {
   definitions: TaskFieldDefinition[]
   views: Record<ProjectView, string[] | null>
 }
-export type BoardSort = 'manual' | 'id-asc' | 'name-asc' | 'deadline-asc' | 'deadline-desc'
+export type BoardSort = 'manual' | 'id-asc' | 'name-asc' | 'deadline-asc' | 'deadline-desc' | `field_${number}-${'asc' | 'desc'}`
 export type BoardFilter = { field: string; op: string; value: string | number }
 export type BoardSelection = { layout: ProjectView; query: string; sort: BoardSort; filters: BoardFilter[] }
 export type SavedViewConfig = BoardSelection & { fieldKeys: string[] | null }
@@ -159,12 +160,12 @@ export function listProjectTaskFields(id: string): Promise<TaskFieldDefinition[]
   return fetch(collection + '/' + id + '/task-fields', { cache: 'no-store' }).then(json<TaskFieldDefinition[]>)
 }
 
-export function createProjectTaskField(id: string, name: string, type: TaskFieldType, accountId: number): Promise<TaskFieldDefinition> {
-  return writeProject(collection + '/' + id + '/task-fields', 'POST', { name, type }, accountId)
+export function createProjectTaskField(id: string, name: string, type: TaskFieldType, accountId: number, options?: { id?: string; label: string }[]): Promise<TaskFieldDefinition> {
+  return writeProject(collection + '/' + id + '/task-fields', 'POST', { name, type, options }, accountId)
 }
 
-export function renameProjectTaskField(id: string, key: string, name: string, accountId: number): Promise<TaskFieldDefinition> {
-  return writeProject(collection + '/' + id + '/task-fields/' + encodeURIComponent(key), 'PATCH', { name }, accountId)
+export function renameProjectTaskField(id: string, key: string, name: string, accountId: number, options?: { id?: string; label: string }[]): Promise<TaskFieldDefinition> {
+  return writeProject(collection + '/' + id + '/task-fields/' + encodeURIComponent(key), 'PATCH', { name, options }, accountId)
 }
 
 export function listTaskFields(id: number, signal: AbortSignal): Promise<TaskField[]> {

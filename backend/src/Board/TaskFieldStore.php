@@ -43,11 +43,18 @@ final class TaskFieldStore
                 FROM selected
                 JOIN task_field_value value ON value.task_id = selected.id
             )
-            SELECT selected.id AS task_id, selected.deadline, field.id, field.name, field.type, value.value
+            SELECT selected.id AS task_id, selected.deadline, field.id, field.name, field.type, field.options,
+                   visible_project.id AS visible_project_id, assigned.login AS assigned_login,
+                   (assigned.id = project.owner_id OR assignment.user_id IS NOT NULL) AS assigned_in_project,
+                   CASE WHEN field.type <> 'member' OR visible_project.id IS NOT NULL THEN value.value END AS value
             FROM selected
             LEFT JOIN applicable ON applicable.task_id = selected.id
             LEFT JOIN project_task_field field ON field.id = applicable.field_id
             LEFT JOIN task_field_value value ON value.task_id = selected.id AND value.field_id = field.id
+            LEFT JOIN visible_projects visible_project ON field.type = 'member' AND visible_project.id = field.project_id
+            LEFT JOIN project ON project.id = visible_project.id
+            LEFT JOIN app_user assigned ON assigned.id = CASE WHEN visible_project.id IS NOT NULL THEN CAST(value.value AS int) END
+            LEFT JOIN project_member assignment ON assignment.project_id = project.id AND assignment.user_id = assigned.id
             ORDER BY selected.id, field.id
             SQL, ['task_ids' => $taskIds, 'owner_id' => $accountId, 'member_id' => $accountId],
             ['task_ids' => ArrayParameterType::INTEGER]);
@@ -57,11 +64,40 @@ final class TaskFieldStore
             $taskId = (int) $row['task_id'];
             $fields[$taskId] ??= [self::DEADLINE_DEFINITION + ['value' => $row['deadline']]];
             if (null !== $row['id']) {
-                $fields[$taskId][] = ProjectTaskFields::definition($row) + ['value' => $row['value']];
+                $field = ProjectTaskFields::definition($row) + ['value' => $row['value']];
+                if ('member' === $row['type']) {
+                    $field += null === $row['visible_project_id']
+                        ? ['unavailable' => true]
+                        : ['projectId' => (int) $row['visible_project_id']];
+                    if (null !== $row['value']) {
+                        $field += ['label' => $row['assigned_login'], 'formerMember' => !$row['assigned_in_project']];
+                    }
+                }
+                if ('choice' === $row['type'] && null !== $row['value']) {
+                    $option = array_column($field['options'], null, 'id')[$row['value']] ?? null;
+                    $field += ['label' => $option['label'] ?? null];
+                }
+                $fields[$taskId][] = $field;
             }
         }
 
         return $fields;
+    }
+
+    public function lockDefinition(string $key): void
+    {
+        if (null !== $id = ProjectTaskFields::fieldId($key)) {
+            $this->connection->fetchOne('SELECT id FROM project_task_field WHERE id = ? FOR SHARE', [$id]);
+        }
+    }
+
+    public function lockMember(int $projectId, int $accountId): bool
+    {
+        return false !== $this->connection->fetchOne(
+            'SELECT id FROM project WHERE id = ? AND owner_id = ? FOR SHARE', [$projectId, $accountId],
+        ) || false !== $this->connection->fetchOne(
+            'SELECT user_id FROM project_member WHERE project_id = ? AND user_id = ? FOR SHARE', [$projectId, $accountId],
+        );
     }
 
     public function write(int $taskId, string $key, ?string $value): void

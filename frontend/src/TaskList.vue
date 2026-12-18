@@ -1,29 +1,58 @@
 <script setup lang="ts">
-import { computed } from 'vue'
+import { computed, ref } from 'vue'
 import TaskCompletionButton from './TaskCompletionButton.vue'
 import TaskCompletionNotice from './TaskCompletionNotice.vue'
 import type { TaskCompletionWrites } from './taskCompletionWrites'
 import TaskActionMenu, { type TaskMenuAction } from './TaskActionMenu.vue'
 import TaskRelationshipBadge from './TaskRelationshipBadge.vue'
 import TaskFieldPreview from './TaskFieldPreview.vue'
-import type { BoardSection, BoardTask } from './projectApi'
+import type { BoardSection, BoardTask, TaskField, TaskFieldDefinition } from './projectApi'
+import DurationFieldEditor from './DurationFieldEditor.vue'
+import { formatDuration } from './taskDuration'
 import { fieldDisplayValue, orderedFilledFields } from './taskFieldDisplay'
 
-const props = defineProps<{ sections: BoardSection[]; projectId?: number; selectedId?: number; disabled: boolean; fieldKeys?: readonly string[]; taskOrder?: number[]; completion?: TaskCompletionWrites }>()
+const props = defineProps<{ sections: BoardSection[]; projectId?: number; selectedId?: number; disabled: boolean; fieldKeys?: readonly string[]; taskOrder?: number[]; completion?: TaskCompletionWrites; definitions?: TaskFieldDefinition[]
+  persistField?: (taskId: number, field: TaskField, value: string | null) => Promise<boolean> }>()
 const emit = defineEmits<{ open: [taskId: number]; action: [action: TaskMenuAction, taskId: number] }>()
 
+const selectedDuration = ref('')
+const durationFields = computed(() => (props.definitions ?? []).filter(field =>
+  field.type === 'duration' && (props.fieldKeys === undefined || props.fieldKeys.includes(field.key))))
+const durationField = computed(() => durationFields.value.find(field => field.key === selectedDuration.value) ?? durationFields.value[0])
 const rows = computed(() => {
   const rows = props.sections.flatMap((section) => section.tasks.map((task) => ({
     task, sectionName: section.name,
     deadline: props.fieldKeys === undefined ? deadlineValue(task) : '',
-    fields: props.fieldKeys === undefined
+    estimate: task.fields?.find(field => field.key === durationField.value?.key),
+    fields: (props.fieldKeys === undefined
       ? task.fields?.filter(field => field.key !== 'deadline' && field.value !== null) ?? []
-      : orderedFilledFields(task.fields, props.fieldKeys),
+      : orderedFilledFields(task.fields, props.fieldKeys)).filter(field => field.key !== durationField.value?.key),
   })))
   if (!props.taskOrder) return rows.sort((a, b) => a.task.id - b.task.id)
   const byId = new Map(rows.map(row => [row.task.id, row]))
   return props.taskOrder.flatMap(id => byId.get(id) ?? [])
 })
+
+const durationTotals = computed(() => {
+  let total = 0
+  let open = 0
+  let unestimated = 0
+  const byTask = new Map(rows.value.map(row => [row.task.id, row]))
+  for (const { task, estimate } of byTask.values()) {
+    if (estimate?.value == null) {
+      unestimated++
+      continue
+    }
+    const minutes = Number(estimate.value)
+    total += minutes
+    if (!(props.completion?.isCompleted(task) ?? task.completed)) open += minutes
+  }
+  return { total, open, unestimated, hasEstimates: byTask.size > unestimated }
+})
+
+function nextEstimate(taskId: number | undefined) {
+  return () => { if (taskId !== undefined) document.getElementById('estimate-' + taskId)?.click() }
+}
 
 function deadlineValue(task: BoardTask) {
   const field = task.fields?.find(item => item.key === 'deadline')
@@ -32,17 +61,28 @@ function deadlineValue(task: BoardTask) {
 </script>
 
 <template>
-  <div v-if="rows.length" class="task-list surface" :class="{ 'has-field-order': fieldKeys !== undefined }"
+  <div v-if="durationField" class="duration-summary" aria-live="polite">
+    <label v-if="durationFields.length > 1">Поле оценки
+      <select :value="durationField.key" @change="selectedDuration = ($event.target as HTMLSelectElement).value">
+        <option v-for="field in durationFields" :key="field.key" :value="field.key">{{ field.name }}</option>
+      </select>
+    </label>
+    <span>Всего {{ durationTotals.hasEstimates ? formatDuration(durationTotals.total) : '—' }}</span>
+    <span>Открытые {{ durationTotals.hasEstimates ? formatDuration(durationTotals.open) : '—' }}</span>
+    <span>Без оценки {{ durationTotals.unestimated }}</span>
+  </div>
+  <div v-if="rows.length" class="task-list surface" :class="{ 'has-field-order': fieldKeys !== undefined, 'has-duration': durationField }"
     role="table" aria-label="Задачи проекта">
     <div class="task-list-header" role="row">
       <span role="columnheader">Ключ / ID</span>
       <span role="columnheader">Название</span>
       <span v-if="fieldKeys === undefined" role="columnheader">Срок</span>
       <span role="columnheader">Колонка</span>
+      <span v-if="durationField" role="columnheader">{{ durationField.name }}</span>
       <span role="columnheader" aria-label="Действия"></span>
     </div>
     <div role="rowgroup">
-      <div v-for="{ task, sectionName, deadline, fields } in rows" :key="task.id" class="task-list-row"
+      <div v-for="({ task, sectionName, deadline, fields, estimate }, index) in rows" :key="task.id" class="task-list-row"
         :class="{ 'selected-row': task.id === selectedId, 'clickable-row': !disabled,
           'completed-row': completion?.isCompleted(task) ?? task.completed, 'with-deadline': deadline, 'with-field-preview': fields.length }"
         role="row" @click="!disabled && emit('open', task.id)">
@@ -64,6 +104,12 @@ function deadlineValue(task: BoardTask) {
         </div>
         <div class="task-list-column" role="cell">
           <span class="tag task-list-section">{{ sectionName }}</span>
+        </div>
+        <div v-if="durationField" class="task-list-estimate" role="cell" @click.stop>
+          <DurationFieldEditor v-if="estimate && persistField" :key="estimate.key" :trigger-id="'estimate-' + task.id"
+            :field-name="estimate.name" :value="estimate.value" :disabled="disabled"
+            :persist="value => persistField!(task.id, estimate!, value)" :advance="nextEstimate(rows[index + 1]?.task.id)" />
+          <span v-else>{{ estimate ? fieldDisplayValue(estimate) : '—' }}</span>
         </div>
         <div class="task-list-actions" role="cell" @click.stop>
           <TaskActionMenu id-prefix="list-task" :task-id="task.id" :task-name="task.name" :disabled="disabled"
@@ -191,7 +237,16 @@ function deadlineValue(task: BoardTask) {
   color: var(--color-muted);
 }
 
+.duration-summary { display: flex; flex-wrap: wrap; align-items: center; gap: .45rem; margin-block: .1rem .7rem; font-size: .9rem; font-weight: 600; }
+.duration-summary span + span::before { content: '•'; color: var(--color-muted); margin-inline-end: .45rem; }
+.task-list.has-duration { --list-columns: 5rem minmax(0, 1fr) 5rem minmax(6rem, 9rem) minmax(8rem, 10rem) 2.25rem; }
+.task-list.has-duration.has-field-order { --list-columns: 5rem minmax(0, 1fr) minmax(6rem, 9rem) minmax(8rem, 10rem) 2.25rem; }
 @media (max-width: 46rem) {
+  .task-list-estimate { grid-area: estimate; }
+  .has-duration .task-list-row { grid-template-areas: 'name name actions' 'key section actions' 'estimate estimate actions'; }
+  .has-duration .task-list-row.with-deadline { grid-template-areas: 'name name actions' 'key section actions' 'due due actions' 'estimate estimate actions'; }
+  .has-duration .task-list-row.with-field-preview { grid-template-areas: 'name name actions' 'key section actions' 'fields fields actions' 'estimate estimate actions'; }
+  .has-duration .task-list-row.with-deadline.with-field-preview { grid-template-areas: 'name name actions' 'key section actions' 'due due actions' 'fields fields actions' 'estimate estimate actions'; }
   .task-list-header {
     position: absolute;
     width: 1px;

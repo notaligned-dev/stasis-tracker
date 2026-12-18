@@ -68,7 +68,7 @@ final class TaskHistoryTimeline
         $snapshot = json_decode($json, true, flags: JSON_THROW_ON_ERROR);
         $values = array_intersect_key($snapshot, ['name' => true, 'description' => true, 'completed' => true]);
         if (isset($snapshot['field']) && !$hasProject) {
-            $values['field'] = array_intersect_key($snapshot['field'], ['key' => true, 'name' => true, 'type' => true, 'value' => true]);
+            $values['field'] = array_intersect_key($snapshot['field'], ['key' => true, 'name' => true, 'type' => true, 'value' => true, 'label' => true]);
         }
         if (is_string($snapshot['relationType'] ?? null) && TaskRelationType::tryFrom($snapshot['relationType'])) {
             $values['relationType'] = $snapshot['relationType'];

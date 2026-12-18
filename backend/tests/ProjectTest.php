@@ -1636,6 +1636,96 @@ final class ProjectTest extends WebTestCase
         self::assertSame(['error' => 'invalid_cursor'], $this->request('GET', $path.'?cursor[]=invalid', 400, headers: $member));
     }
 
+
+    public function testTypedFieldsRespectProjectAccessAndKeepStableValues(): void
+    {
+        [$ownerId, , $ownerToken] = $this->createAccount();
+        [$assigneeId, $assigneeLogin, $assigneeToken] = $this->createAccount();
+        [$peerId, $peerLogin, $peerToken] = $this->createAccount();
+        $owner = ['HTTP_AUTHORIZATION' => 'Bearer '.$ownerToken];
+        $assignee = ['HTTP_AUTHORIZATION' => 'Bearer '.$assigneeToken];
+        $peer = ['HTTP_AUTHORIZATION' => 'Bearer '.$peerToken];
+        $source = $this->createProjectForBoard($owner);
+        $target = $this->createProjectForBoard($owner);
+        $this->request('POST', $source.'/members', 200, ['login' => $assigneeLogin], $owner);
+        $this->request('POST', $target.'/members', 200, ['login' => $peerLogin], $owner);
+        $sourceSection = $this->request('GET', $source.'/board', 200, headers: $owner)['sections'][0]['id'];
+        $targetSection = $this->request('GET', $target.'/board', 200, headers: $owner)['sections'][0]['id'];
+        $taskId = $this->createBoardTask($source, $sourceSection, 'Проверить отправку', $owner);
+        $zero = $this->createBoardTask($source, $sourceSection, 'Нулевая оценка', $owner);
+        $ten = $this->createBoardTask($source, $sourceSection, 'Десять', $owner);
+        $this->request('POST', $source.'/tasks/'.$taskId.'/placements', 201, [
+            'targetProjectId' => (int) basename($target), 'sectionId' => $targetSection,
+        ], $owner);
+
+        $definitions = $source.'/task-fields';
+        $number = $this->request('POST', $definitions, 201, ['name' => 'Оценка', 'type' => 'number'], $owner)['key'];
+        $member = $this->request('POST', $definitions, 201, ['name' => 'Исполнитель', 'type' => 'member'], $owner)['key'];
+        $duration = $this->request('POST', $definitions, 201, ['name' => 'Оценка времени', 'type' => 'duration'], $owner)['key'];
+        $choice = $this->request('POST', $definitions, 201, ['name' => 'Приоритет', 'type' => 'choice',
+            'options' => [['label' => 'Обычный'], ['label' => 'Высокий']]], $owner);
+        $high = $choice['options'][1]['id'];
+        $fields = '/api/tasks/'.$taskId.'/fields';
+        $write = fn (string $key, ?string $value, int $status = 200) =>
+            $this->request('PATCH', $fields.'/'.$key, $status, ['value' => $value], $owner);
+        $read = fn (array $headers) => array_column($this->request('GET', $fields, 200, headers: $headers), null, 'key');
+
+        $write($number, '02,50');
+        $write($number, 'два', 422);
+        foreach ([$zero => '0', $ten => '10'] as $id => $value) {
+            $this->request('PATCH', '/api/tasks/'.$id.'/fields/'.$number, 200, ['value' => $value], $owner);
+        }
+        $write($duration, '90');
+        self::assertSame('5400', $read($owner)[$duration]['value']);
+        $write($duration, '1:30');
+        $write($duration, '1:99', 422);
+        $write($member, (string) $peerId, 422);
+        $write($member, (string) $assigneeId);
+        $write($choice['key'], $high);
+
+        $sort = ['layout' => 'list', 'sort' => $number.'-asc', 'filters' => [['field' => $number, 'op' => 'lte', 'value' => '3']]];
+        self::assertSame([$zero, $taskId], $this->request('GET', $source.'/board?'.http_build_query(
+            array_replace($sort, ['filters' => json_encode($sort['filters'], JSON_THROW_ON_ERROR)])), 200, headers: $owner)['taskOrder']);
+        $view = $this->request('POST', $source.'/views', 201, ['name' => 'Мои задачи', 'shared' => true, 'config' => [
+            'layout' => 'list', 'fieldKeys' => [$duration], 'filters' => [['field' => $member, 'op' => 'is', 'value' => 'me']],
+        ]], $owner);
+        $viewUrl = $source.'/board?savedViewId='.$view['id'];
+        self::assertSame([$taskId], $this->request('GET', $viewUrl, 200, headers: $assignee)['taskOrder']);
+        self::assertSame([], $this->request('GET', $viewUrl, 200, headers: $owner)['taskOrder']);
+        $this->request('GET', $viewUrl, 404, headers: $peer);
+        $this->request('GET', $target.'/board?'.http_build_query(['filters' => json_encode([
+            ['field' => $member, 'op' => 'is', 'value' => (string) $assigneeId],
+        ], JSON_THROW_ON_ERROR)]), 422, headers: $peer);
+        $this->request('PATCH', $fields.'/'.$member, 404, ['value' => null], $peer);
+
+        $other = $read($peer);
+        self::assertSame('2.5', $other[$number]['value']);
+        self::assertSame('90', $other[$duration]['value']);
+        self::assertSame(['key' => $member, 'name' => 'Исполнитель', 'type' => 'member', 'value' => null, 'unavailable' => true], $other[$member]);
+        $timeline = '/api/tasks/'.$taskId.'/history';
+        self::assertStringNotContainsString($assigneeLogin, json_encode($this->request('GET', $timeline, 200, headers: $peer), JSON_THROW_ON_ERROR));
+        self::assertStringContainsString($assigneeLogin, json_encode($this->request('GET', $timeline, 200, headers: $owner), JSON_THROW_ON_ERROR));
+        $this->request('DELETE', $source.'/members/'.$assigneeId, 200, headers: $owner);
+        self::assertTrue($read($owner)[$member]['formerMember']);
+        self::assertSame($assigneeLogin, $read($owner)[$member]['label']);
+        $write($member, (string) $ownerId);
+        $write($member, null);
+
+        $this->request('PATCH', $definitions.'/'.$choice['key'], 200, ['name' => 'Приоритет',
+            'options' => [['id' => $high, 'label' => 'Срочный']]], $owner);
+        self::assertSame($high, $read($owner)[$choice['key']]['value']);
+        self::assertSame('Срочный', $read($owner)[$choice['key']]['label']);
+        $this->request('PATCH', $definitions.'/'.$choice['key'], 200, ['name' => 'Приоритет',
+            'options' => [['label' => 'Новый вариант']]], $owner);
+        self::assertSame($high, $read($owner)[$choice['key']]['value']);
+
+        $subtask = $this->request('POST', '/api/tasks/'.$taskId.'/subtasks', 201, ['name' => 'Проверить результат'], $owner);
+        self::assertSame(['deadline'], array_column($this->request('GET', '/api/tasks/'.$subtask['id'].'/fields', 200, headers: $owner), 'key'));
+        $this->request('POST', '/api/tasks/'.$taskId.'/archive', 200, headers: $owner);
+        $write($duration, null, 404);
+        self::assertSame('90', $read($owner)[$duration]['value']);
+    }
+
     public function testBoardFieldDisplayIsPersonalAndDoesNotChangeTaskData(): void
     {
         [$ownerId, , $ownerToken] = $this->createAccount();
@@ -1816,7 +1906,7 @@ final class ProjectTest extends WebTestCase
         $old = $this->createBoardTask($project, $section, 'До добавления поля', $owner);
         $fields = $project.'/task-fields';
         self::assertSame([], $this->request('GET', $fields, 200, headers: $owner));
-        $this->request('POST', $fields, 422, ['name' => 'Недопустимый тип', 'type' => 'number'], $owner);
+        $this->request('POST', $fields, 422, ['name' => 'Недопустимый тип', 'type' => 'unsupported'], $owner);
         $text = $this->request('POST', $fields, 201, ['name' => 'Ревьюер', 'type' => 'text'], $owner);
         $date = $this->request('POST', $fields, 201, ['name' => 'Дата прогона', 'type' => 'date'], $owner);
         $new = $this->createBoardTask($project, $section, 'После добавления поля', $owner);

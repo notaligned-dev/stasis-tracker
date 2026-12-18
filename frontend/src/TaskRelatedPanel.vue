@@ -93,7 +93,7 @@ onBeforeUnmount(() => controller.abort())
     <TaskDiscussionTabs v-else-if="task" in-panel :task-id="taskId" :account-id="accountId" :history-revision="revision + completion.revision(taskId)"
       :read-only="!!task.archivedAt" @unauthenticated="emit('unauthenticated')">
       <p class="related-description">{{ task.description || 'Описание пока не добавлено.' }}</p>
-      <TaskFieldValues :task-id="taskId" :write="writes.states.get(taskId)" :read-only="!!task.archivedAt"
+      <TaskFieldValues :task-id="taskId" :write="writes.states.get(taskId)" :persist="writes.save" :read-only="!!task.archivedAt"
         @save="writes.save" @unauthenticated="emit('unauthenticated')" />
       <TaskRelationships :task="task" :project-id="projectId" :account-id="accountId" in-panel
         :completion="completion" @navigate="(id, focus) => emit('navigate', id, focus)" @changed="relationshipsChanged"

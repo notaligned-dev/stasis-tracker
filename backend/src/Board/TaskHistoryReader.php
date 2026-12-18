@@ -33,6 +33,8 @@ final class TaskHistoryReader
                 FROM visible_task
                 JOIN task_history event ON event.task_id = visible_task.task_id
                 WHERE (event.project_id IS NULL OR event.project_id IN (SELECT id FROM visible_projects))
+                  AND (event.new_values->'field'->>'type' IS DISTINCT FROM 'member'
+                       OR CAST(event.new_values->>'fieldProjectId' AS int) IN (SELECT id FROM visible_projects))
                   AND (event.related_task_id IS NULL OR event.related_task_id IN (SELECT task_id FROM visible_tasks))
             )
             SELECT event.id, event.operation, event.author_id, account.login, event.created_at,

@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, ref, useTemplateRef } from 'vue'
-import { defaultSort, sortLabels } from './boardSelection'
+import { boardSortLabel, defaultSort, sortLabels } from './boardSelection'
 import {
   createSavedView, listSavedViews, ProjectRequestError, shareSavedView, type BoardFilter, type BoardSection,
   type BoardSort, type SavedProjectView, type SavedViewConfig, type TaskFieldDefinition,
@@ -38,11 +38,16 @@ let anchor: HTMLElement | null = null
 const filterFields = computed(() => [{ key: 'section', name: 'Колонка', type: 'section' }, ...props.definitions])
 const operatorNames: Record<string, string> = {
   is: 'Равно', contains: 'Содержит', 'on-or-before': 'Не позднее', 'on-or-after': 'Не раньше',
+  lte: 'Не больше', gte: 'Не меньше',
 }
 const fieldByKey = (key: string) => filterFields.value.find(field => field.key === key)
 const operations = (key: string) => {
   switch (fieldByKey(key)?.type) {
-    case 'section': return ['is']
+    case 'section':
+    case 'member':
+    case 'choice': return ['is']
+    case 'number':
+    case 'duration': return ['is', 'lte', 'gte']
     case 'date': return ['is', 'on-or-before', 'on-or-after']
     default: return ['contains', 'is']
   }
@@ -58,7 +63,18 @@ const completion = ref<'all' | 'open' | 'completed'>('all')
 const maxConditions = computed(() => completion.value === 'all' ? 20 : 19)
 const validDraft = computed(() => draft.value.length <= maxConditions.value
   && draft.value.every(filter => typeof filter.value === 'number' || filter.value.trim() !== ''))
-const sorts = computed(() => Object.entries(sortLabels).filter(([key]) => key !== 'manual' || props.config.layout === 'board'))
+const sorts = computed(() => [
+  ...Object.entries(sortLabels).filter(([key]) => key !== 'manual' || props.config.layout === 'board'),
+  ...props.definitions.filter(field => ['number', 'member', 'choice', 'duration'].includes(field.type)).flatMap(field => (['asc', 'desc'] as const).map(direction => {
+    const key = (field.key + '-' + direction) as BoardSort
+    return [key, boardSortLabel(key, props.definitions)]
+  })),
+])
+
+function relationOptions(key: string) {
+  const field = props.definitions.find(item => item.key === key)
+  return field?.type === 'member' ? [{ id: 'me', label: 'Я' }, ...(field.members ?? [])] : field?.options ?? []
+}
 
 function alignDialog() {
   if (!anchor || !dialog.value?.open) return
@@ -130,7 +146,7 @@ function openSharing() {
 }
 
 function condition(field: string): BoardFilter {
-  return { field, op: operations(field)[0]!, value: field === 'section' ? (props.sections[0]?.id ?? '') : '' }
+  return { field, op: operations(field)[0]!, value: field === 'section' ? (props.sections[0]?.id ?? '') : (relationOptions(field).find(item => !item.retired)?.id ?? '') }
 }
 
 function setField(index: number, event: Event) {
@@ -224,8 +240,17 @@ onBeforeUnmount(() => viewRequest?.abort())
           <select v-if="filter.field === 'section'" v-model="filter.value" :aria-label="'Значение условия ' + (index + 1)" required>
             <option v-for="section in sections" :key="section.id" :value="section.id">{{ section.name }}</option>
           </select>
+          <select v-else-if="fieldByKey(filter.field)?.type === 'member' || fieldByKey(filter.field)?.type === 'choice'"
+            v-model="filter.value" :aria-label="'Значение условия ' + (index + 1)" required>
+            <option v-if="filter.value && !relationOptions(filter.field).some(item => item.id === filter.value)"
+              :value="filter.value">Больше не в проекте</option>
+            <option v-for="item in relationOptions(filter.field).filter(item => !item.retired || item.id === filter.value)"
+              :key="item.id" :value="item.id">{{ item.label }}</option>
+          </select>
           <input v-else v-model="filter.value" :aria-label="'Значение условия ' + (index + 1)"
-            :type="fieldByKey(filter.field)?.type === 'date' ? 'date' : 'text'" maxlength="255" required />
+            :type="fieldByKey(filter.field)?.type === 'date' ? 'date' : 'text'"
+            :inputmode="fieldByKey(filter.field)?.type === 'number' ? 'decimal' : undefined"
+            :placeholder="fieldByKey(filter.field)?.type === 'duration' ? '1 ч 30 мин' : undefined" maxlength="255" required />
           <button type="button" class="icon-button tools-remove" :aria-label="'Убрать условие ' + (index + 1)" @click="draft.splice(index, 1)">×</button>
         </div>
         <button type="button" class="button tool-link" :disabled="draft.length >= maxConditions" @click="draft.push(condition('section'))">＋ Добавить условие</button>
@@ -266,7 +291,7 @@ onBeforeUnmount(() => viewRequest?.abort())
         <template v-if="mode === 'save'">
           <label class="tools-name">Название<input v-model="name" maxlength="100" required /></label>
           <div class="tools-save-summary">
-            <strong>{{ config.layout === 'board' ? 'Доска' : 'Список' }} · {{ sortLabels[config.sort] }}</strong>
+            <strong>{{ config.layout === 'board' ? 'Доска' : 'Список' }} · {{ boardSortLabel(config.sort, definitions) }}</strong>
             <span v-if="config.query">Поиск «{{ config.query }}»</span>
             <span v-if="config.filters.length">Условий {{ config.filters.length }}</span>
             <span v-if="config.fieldKeys === null">Поля по умолчанию</span>

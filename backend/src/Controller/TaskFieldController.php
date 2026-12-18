@@ -48,14 +48,16 @@ final class TaskFieldController
         }
         $input = json_decode($request->getContent(), true);
         $expected = null === $key ? ['name', 'type'] : ['name'];
-        if (!is_array($input) || count($expected) !== count($input) || array_diff($expected, array_keys($input))) {
+        if (!is_array($input) || array_diff($expected, array_keys($input))
+            || array_diff(array_keys($input), [...$expected, 'options'])
+            || (array_key_exists('options', $input) && !is_array($input['options']))) {
             return $this->error('invalid_task_field', 422);
         }
 
         try {
             $field = null === $key
-                ? $this->definitions->create($projectId, $input['name'], $input['type'])
-                : $this->definitions->rename($projectId, $key, $input['name']);
+                ? $this->definitions->create($projectId, $input['name'], $input['type'], $input['options'] ?? null)
+                : $this->definitions->rename($projectId, $key, $input['name'], $input['options'] ?? null);
         } catch (\InvalidArgumentException $exception) {
             return $this->error($exception->getMessage(), 422);
         }

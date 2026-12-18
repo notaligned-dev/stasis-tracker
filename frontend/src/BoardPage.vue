@@ -18,7 +18,7 @@ import TaskCopyActions from './TaskCopyActions.vue'
 import TaskFieldValues from './TaskFieldValues.vue'
 import ProjectViewFields from './ProjectViewFields.vue'
 import BoardViewTools from './BoardViewTools.vue'
-import { conditionLabel, defaultSort, sortLabels, taskCount, useBoardSelection } from './boardSelection'
+import { boardSortLabel, conditionLabel, defaultSort, taskCount, useBoardSelection } from './boardSelection'
 import { useTaskFieldWrites } from './taskFieldWrites'
 import TaskMoveForm from './TaskMoveForm.vue'
 import TaskPlacementForm from './TaskPlacementForm.vue'
@@ -440,12 +440,14 @@ function boardTask(taskId: number) {
 function updateFieldValues(taskId: number, fields: TaskField[]) {
   const task = boardTask(taskId)
   if (task) task.fields = fields
+  const matching = results.value?.sections.flatMap(section => section.tasks).find(task => task.id === taskId)
+  if (matching) matching.fields = fields
 }
 
 function acceptFieldWrite(taskId: number, fields: TaskField[]) {
   recentFieldWrites.set(taskId, { revision: ++fieldWriteRevision, fields })
   updateFieldValues(taskId, fields)
-  selection.refresh()
+  selection.revalidate()
   if (taskAction.value?.taskId === taskId) historyRevision.value++
 }
 
@@ -659,7 +661,7 @@ onMounted(() => {
               </button>
             </div>
             <span v-if="sort !== defaultSort(view)" class="selection-sort">
-              <span aria-hidden="true">⇅</span> {{ sortLabels[sort] }}
+              <span aria-hidden="true">⇅</span> {{ boardSortLabel(sort, fieldDisplay?.definitions ?? []) }}
             </span>
             <span v-if="selectionChanged" class="selection-sort">Изменено для вас</span>
             <button v-if="hasCriteria" class="button selection-reset" type="button" @click="selection.reset">
@@ -732,7 +734,7 @@ onMounted(() => {
         </div>
         <div id="project-task-list" v-show="showMatchingTasks && !showEmptySelection && view === 'list'">
           <TaskList v-if="view === 'list'" :sections="visibleSections" :project-id="board.projectId" :selected-id="activeTask?.task.id" :task-order="results?.taskOrder"
-            :field-keys="listFieldKeys ?? undefined" :completion="completion"
+            :field-keys="listFieldKeys ?? undefined" :completion="completion" :definitions="fieldDisplay?.definitions" :persist-field="taskFieldWrites.save"
             :disabled="pending" @open="(taskId) => openTask({ kind: 'view-task', taskId }, 'task-title-' + taskId)"
             @action="(kind, taskId) => openTask({ kind, taskId }, 'task-actions-' + taskId)" />
         </div>
@@ -771,7 +773,7 @@ onMounted(() => {
           <p v-if="activeTask.task.description" class="full-description" tabindex="0">{{ activeTask.task.description }}</p>
           <p v-else class="empty-description">Описание пока не добавлено.</p>
           <TaskFieldValues :task-id="activeTask.task.id" :initial="activeTask.task.fields"
-            :write="taskFieldWrites.states.get(activeTask.task.id)"
+            :write="taskFieldWrites.states.get(activeTask.task.id)" :persist="taskFieldWrites.save"
             @values="updateFieldValues" @save="taskFieldWrites.save" @unauthenticated="emit('unauthenticated')" />
           <TaskRelationships v-if="relationshipDetails" :task="relationshipDetails" :account-id="userId" :project-id="projectId" in-panel :focus-relation="typeof returnFocusId === 'string' ? returnFocusId : undefined"
             :completion="completion" @navigate="navigateRelationship" @changed="relationshipsChanged"
