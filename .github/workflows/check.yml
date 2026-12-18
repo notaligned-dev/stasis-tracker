@@ -1,0 +1,41 @@
+name: Check pull request
+on:
+  pull_request:
+    branches: [main]
+  workflow_call:
+    inputs:
+      revision:
+        type: string
+        required: true
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          ref: ${{ inputs.revision || github.ref }}
+          persist-credentials: false
+      - run: |
+          docker compose run --build --rm backend-test php bin/phpunit
+          docker compose run --rm --no-deps --workdir /checks \
+            --volume "$PWD/tools/web-hosting:/checks/tools/web-hosting:ro" backend-test \
+            bash tools/web-hosting/tests/public-lock.sh
+        env:
+          POSTGRES_PASSWORD: pr-only
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: '24'
+      - run: npm --prefix frontend ci --no-audit --no-fund
+      - run: npm --prefix frontend run typecheck
+      - run: npm --prefix frontend run test
+      - run: npm --prefix frontend run build
+      - run: |
+          bash -n tools/web-hosting/deploy.sh
+          bash -n tools/web-hosting/build.sh
+          python3 -m py_compile tools/web-hosting/send.py
+          python3 -B tools/web-hosting/tests/test_release.py
+          bash tools/web-hosting/tests/deploy-interruption.sh
