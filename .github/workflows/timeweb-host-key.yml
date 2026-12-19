@@ -1,0 +1,51 @@
+name: Timeweb SSH host key
+
+on: workflow_dispatch
+permissions: {}
+
+jobs:
+  host-key:
+    runs-on: ubuntu-latest
+    timeout-minutes: 1
+    steps:
+      - name: Проверить ключ Ed25519 для vh436.timeweb.ru:22
+        shell: bash
+        run: |
+          export LC_ALL=C
+
+          fail() {
+            printf '::error::%s\n' "$1" >&2
+            exit 1
+          }
+
+          scan=$(mktemp)
+          trap 'rm -f -- "$scan"' EXIT
+          if ! timeout 15s ssh-keyscan -T 5 -p 22 -t ed25519 vh436.timeweb.ru >"$scan" 2>/dev/null || [[ ! -s $scan ]]; then
+            fail 'Не удалось получить ключ Ed25519 от vh436.timeweb.ru:22. Проверьте доступность SSH.'
+          fi
+
+          key=$(awk '
+            length($3) != 68 || $0 !~ /^vh436[.]timeweb[.]ru ssh-ed25519 [A-Za-z0-9+\/]+$/ {
+              print "::error::Некорректный ответ ssh-keyscan." > "/dev/stderr"
+              exit 1
+            }
+            NR == 1 {
+              key = $3
+              print "ssh-ed25519 " key
+            }
+            key != $3 {
+              print "::error::Сервер показал несколько разных ключей Ed25519." > "/dev/stderr"
+              exit 1
+            }
+          ' "$scan")
+
+          if ! details=$(printf '%s\n' "$key" | ssh-keygen -E sha256 -lf - 2>/dev/null) ||
+            [[ ! $details =~ ^256\ (SHA256:[A-Za-z0-9+/]{43})\ .*\ \(ED25519\)$ ]]; then
+            fail 'Сервер вернул недействительный ключ Ed25519.'
+          fi
+          fingerprint=${BASH_REMATCH[1]}
+
+          printf '%s\n' "$key" "$fingerprint"
+          printf '%s\n' 'Ключ Ed25519, показанный vh436.timeweb.ru:22' '' \
+            '```text' "$key" "$fingerprint" '```' '' \
+            'Перед использованием сверьте отпечаток с независимым доверенным источником.' >> "$GITHUB_STEP_SUMMARY"
