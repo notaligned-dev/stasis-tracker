@@ -25,17 +25,30 @@ jobs:
           fi
 
           key=$(awk '
-            length($3) != 68 || $0 !~ /^vh436[.]timeweb[.]ru ssh-ed25519 [A-Za-z0-9+\/]+$/ {
-              print "::error::Некорректный ответ ssh-keyscan." > "/dev/stderr"
+            function fail(message) {
+              print "::error::" message > "/dev/stderr"
+              failed = 1
               exit 1
             }
-            NR == 1 {
-              key = $3
+            /^[ \t]*(#|$)/ { next }
+            NF != 3 { fail("Некорректный формат ответа ssh-keyscan.") }
+            $1 != "vh436.timeweb.ru" && $1 != "[vh436.timeweb.ru]:22" {
+              fail("В ответе ssh-keyscan указан неожиданный хост или порт.")
+            }
+            $2 != "ssh-ed25519" {
+              fail("В ответе ssh-keyscan указан тип ключа, отличный от Ed25519.")
+            }
+            length($3) != 68 || $3 !~ /^[A-Za-z0-9+\/]+$/ {
+              fail("Некорректный формат ключа Ed25519.")
+            }
+            key != "" && key != $3 {
+              fail("Сервер показал несколько разных ключей Ed25519.")
+            }
+            { key = $3 }
+            END {
+              if (failed) exit 1
+              if (key == "") fail("В ответе ssh-keyscan нет ключа Ed25519.")
               print "ssh-ed25519 " key
-            }
-            key != $3 {
-              print "::error::Сервер показал несколько разных ключей Ed25519." > "/dev/stderr"
-              exit 1
             }
           ' "$scan")
 
