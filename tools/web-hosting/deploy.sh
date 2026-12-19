@@ -223,6 +223,7 @@ scratch=
 linkDir=
 shopt -s dotglob nullglob
 webStage=
+webRules=
 checkPhysical() {
     local payload=$1 item name destination
     local -a rootItems assets
@@ -234,15 +235,30 @@ checkPhysical() {
     if [[ -n $webStage ]]; then rm -rf -- "$webStage"; fi
     webStage=$(mktemp -d shared/.publish.XXXXXXXX)
     sed "s/@STASIS_INSTALLATION@/$installation/g" "$payload/web-gateway.php" > "$webStage/index.php"
+    webRules="$payload/public/.htaccess"
+    local installerEntry="$root/shared/installer-entry" installerRules="$root/shared/installer-rules"
+    if [[ -f $root/shared/web-setup && ! -L $root/shared/web-setup ]]; then
+        [[ -f $installerEntry && ! -L $installerEntry && -O $installerEntry &&
+           -f $installerRules && ! -L $installerRules && -O $installerRules ]] ||
+            die 'The installer publication references are missing.'
+        samePublic "$installerEntry" "$web/stasis-setup.php" ||
+            [[ ! -e $web/stasis-setup.php && ! -L $web/stasis-setup.php ]] ||
+            die 'The public installer entry differs from the original.'
+        webRules="$installerRules"
+    fi
     rootItems=("$web"/*)
     if (( ${#rootItems[@]} )); then
         samePublic "$webStage/index.php" "$web/index.php" || die 'public_html belongs to another installation or contains other files.'
         for item in "${rootItems[@]}"; do
-            case ${item##*/} in index.php|.htaccess|assets) ;; *) die 'Unexpected file in public_html.' ;; esac
+            case ${item##*/} in
+                index.php|.htaccess|assets) ;;
+                stasis-setup.php) [[ $webRules == "$installerRules" ]] || die 'Unexpected installer entry.' ;;
+                *) die 'Unexpected file in public_html.' ;;
+            esac
         done
     fi
     if [[ -e $web/.htaccess || -L $web/.htaccess ]]; then
-        samePublic "$payload/public/.htaccess" "$web/.htaccess" || die 'The public .htaccess differs from this release.'
+        samePublic "$webRules" "$web/.htaccess" || die 'The public .htaccess differs from this release.'
     fi
     if [[ -e $web/assets || -L $web/assets ]]; then
         [[ -d $web/assets && ! -L $web/assets && -O $web/assets ]] || die 'The public assets directory is occupied.'
@@ -292,7 +308,7 @@ publishPhysical() {
     for item in "$1/public/assets"/*; do
         publishFile "$item" "$web/assets/${item##*/}"
     done
-    publishFile "$1/public/.htaccess" "$web/.htaccess"
+    publishFile "$webRules" "$web/.htaccess"
 }
 
 onExit() {
@@ -379,7 +395,7 @@ if [[ $active == "$release" && $confirmed == "$release" ]] &&
         for item in "$release"/public/assets/*; do
             samePublic "$item" "$web/assets/${item##*/}" || die 'An active public asset is missing or different.'
         done
-        samePublic "$release/public/.htaccess" "$web/.htaccess" || die 'The active public .htaccess is missing or different.'
+        samePublic "$webRules" "$web/.htaccess" || die 'The active public .htaccess is missing or different.'
     fi
     writeOrder
     rm -f -- shared/maintenance shared/pending-deploy

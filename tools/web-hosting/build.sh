@@ -21,6 +21,8 @@ cp -- "$repo/tools/web-hosting/"{hosting.php,deploy.sh,web-gateway.php} "$packag
 cp -- "$repo/tools/web-hosting/public.php" "$package/public/index.php"
 cp -- "$repo/tools/web-hosting/apache.htaccess" "$package/public/.htaccess"
 cp -- "$repo/tools/web-hosting/settings.example" "$package/settings.example"
+cp -- "$repo/tools/web-hosting/installer/apache.htaccess" "$package/installer.htaccess"
+cp -- "$repo/tools/web-hosting/installer/entry.php" "$package/installer-entry.php"
 cp -- "$repo/frontend/"{index.html,package.json,package-lock.json,tsconfig.json,vite.config.ts} "$build/frontend/"
 cp -R -- "$repo/frontend/src" "$build/frontend/"
 find "$build/frontend/src" -name '*.test.ts' -delete
@@ -36,7 +38,4 @@ npm --prefix "$build/frontend" run build
 cp -R -- "$build/frontend/dist/." "$package/public/"
 printf '%s\n' "$revision" > "$package/REVISION"
 
-tar --sort=name --mtime=@0 --owner=0 --group=0 --numeric-owner --mode='u+rwX,go+rX,go-w' \
-    -C "$package" -cf - . | gzip -n > "$build/stasis-web.tar.gz"
-cp -- "$build/stasis-web.tar.gz" "$output/stasis-web.tar.gz"
-(cd -- "$output" && sha256sum stasis-web.tar.gz > stasis-web.tar.gz.sha256)
+bash "$repo/tools/web-hosting/package.sh" "$package" "$output"

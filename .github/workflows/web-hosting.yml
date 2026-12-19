@@ -59,7 +59,7 @@ jobs:
       - uses: shivammathur/setup-php@c91f2a269170e088f7ac26baf75b2ed61772ce8a # v2
         with:
           php-version: '8.5'
-          extensions: pdo, iconv, mbstring, xml
+          extensions: pdo, iconv, mbstring, xml, zip
           tools: composer:v2
           coverage: none
       - run: bash tools/web-hosting/build.sh "$RUNNER_TEMP/stasis-release" "$REVISION"
@@ -68,7 +68,9 @@ jobs:
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         with:
           name: stasis-web
-          path: ${{ runner.temp }}/stasis-release/stasis-web.tar.gz*
+          path: |
+            ${{ runner.temp }}/stasis-release/stasis-web.tar.gz*
+            ${{ runner.temp }}/stasis-release/stasis-install.zip*
           if-no-files-found: error
       - if: vars.STASIS_DEPLOY_ENABLED != 'true' || vars.STASIS_HOSTS == ''
         run: echo "Package available. Automatic publication is disabled." >> "$GITHUB_STEP_SUMMARY"

@@ -25,6 +25,9 @@ jobs:
           docker compose run --rm --no-deps --workdir /checks \
             --volume "$PWD/tools/web-hosting:/checks/tools/web-hosting:ro" backend-test \
             bash tools/web-hosting/tests/public-lock.sh
+          docker compose run --rm --no-deps --workdir /checks \
+            --volume "$PWD/tools/web-hosting:/checks/tools/web-hosting:ro" backend-test \
+            php -d disable_functions=link,symlink,exec,shell_exec,proc_open tools/web-hosting/tests/installer.php
         env:
           POSTGRES_PASSWORD: pr-only
       - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
@@ -37,6 +40,7 @@ jobs:
       - run: |
           bash -n tools/web-hosting/deploy.sh
           bash -n tools/web-hosting/build.sh
+          bash -n tools/web-hosting/package.sh
           bash -n tools/web-hosting/check-host.sh
           python3 -m py_compile tools/web-hosting/send.py
           python3 -B tools/web-hosting/tests/test_release.py

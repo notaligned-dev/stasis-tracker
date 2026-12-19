@@ -1,0 +1,9 @@
+CGIPassAuth On
+RewriteEngine On
+
+RewriteRule ^stasis-setup\.php$ - [END]
+
+RewriteCond %{REQUEST_FILENAME} -f
+RewriteRule ^assets/ - [END]
+
+RewriteRule ^ index.php [END]
