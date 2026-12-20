@@ -1,6 +1,6 @@
 <script setup lang="ts">
-import { onMounted, ref, useId } from 'vue'
-import { groupProjects, type ProjectGroup } from './projectGroups'
+import { onBeforeUnmount, onMounted, ref, useId } from 'vue'
+import { groupProjects, projectSectionsChangeKey, type ProjectGroup } from './projectGroups'
 import { listProjectSections, listProjects, ProjectRequestError } from './projectApi'
 
 defineProps<{ projectId: number }>()
@@ -11,22 +11,49 @@ const loadFailed = ref(false)
 const expanded = ref(false)
 const toggle = ref<HTMLButtonElement | null>(null)
 const navigationId = useId()
+let refreshing = false
+let refreshQueued = false
 
-async function load() {
-  loading.value = true
-  loadFailed.value = false
+async function load(refresh = false) {
+  if (refreshing) {
+    refreshQueued ||= refresh
+    return
+  }
+  refreshing = true
+  if (!refresh) {
+    loading.value = true
+    loadFailed.value = false
+  }
   try {
     const [projects, sections] = await Promise.all([listProjects(), listProjectSections()])
     groups.value = groupProjects(projects, sections).filter(group => group.projects.length > 0)
+    loadFailed.value = false
   } catch (error) {
     if (error instanceof ProjectRequestError && error.status === 401) {
       emit('unauthenticated')
-    } else {
+    } else if (!refresh) {
       loadFailed.value = true
     }
   } finally {
     loading.value = false
+    refreshing = false
+    if (refreshQueued) {
+      refreshQueued = false
+      void load(true)
+    }
   }
+}
+
+function refreshVisible() {
+  if (!document.hidden) void load(true)
+}
+
+function refreshRestored(event: PageTransitionEvent) {
+  if (event.persisted) refreshVisible()
+}
+
+function refreshSections(event: StorageEvent) {
+  if (event.key === projectSectionsChangeKey) void load(true)
 }
 
 function close() {
@@ -46,7 +73,18 @@ function escape(event: KeyboardEvent) {
   close()
 }
 
-onMounted(load)
+onMounted(() => {
+  void load()
+  window.addEventListener('focus', refreshVisible)
+  window.addEventListener('pageshow', refreshRestored)
+  window.addEventListener('storage', refreshSections)
+})
+onBeforeUnmount(() => {
+  refreshQueued = false
+  window.removeEventListener('focus', refreshVisible)
+  window.removeEventListener('pageshow', refreshRestored)
+  window.removeEventListener('storage', refreshSections)
+})
 </script>
 
 <template>
@@ -63,7 +101,7 @@ onMounted(load)
       <p v-if="loading" class="sidebar-status" role="status">Загрузка проектов…</p>
       <template v-else-if="loadFailed">
         <p class="sidebar-status" role="alert">Не удалось загрузить проекты.</p>
-        <button class="button" type="button" @click="load">Повторить</button>
+        <button class="button" type="button" @click="load()">Повторить</button>
       </template>
       <p v-else-if="!groups.length" class="sidebar-status">Нет доступных проектов.</p>
       <div v-for="group in groups" :key="group.id" class="sidebar-group" role="group"

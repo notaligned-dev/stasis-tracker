@@ -1,8 +1,9 @@
 <script setup lang="ts">
-import { computed, onMounted, ref } from 'vue'
+import { computed, nextTick, onMounted, ref, useTemplateRef } from 'vue'
 import ProjectMembers from './ProjectMembers.vue'
+import ProjectSectionActions from './ProjectSectionActions.vue'
 import ProjectTaskFields from './ProjectTaskFields.vue'
-import { groupProjects } from './projectGroups'
+import { announceProjectSectionsChange, groupProjects } from './projectGroups'
 import {
   createProjectSection, getProject, getProjectMembers, listProjectSections, listProjects, ProjectRequestError, saveProject,
   type Project, type ProjectChanges, type ProjectMember, type ProjectSection,
@@ -18,6 +19,7 @@ const isFieldSettings = !!projectRoute?.[2]
 
 const projects = ref<Project[]>([])
 const sections = ref<ProjectSection[]>([])
+const projectsTitle = useTemplateRef('projectsTitle')
 const project = ref<Project | null>(null)
 const members = ref<ProjectMember[]>([])
 const name = ref('')
@@ -185,6 +187,22 @@ async function saveNewSection() {
   }
 }
 
+function updateSection(section: ProjectSection) {
+  sections.value = sections.value.map(item => item.id === section.id ? section : item)
+  announceProjectSectionsChange()
+}
+
+async function removeSection(id: number) {
+  sections.value = sections.value.filter(section => section.id !== id)
+  projects.value = projects.value.map(project => project.projectSectionId === id
+    ? { ...project, projectSectionId: undefined }
+    : project)
+  if (sectionId.value === id) sectionId.value = null
+  announceProjectSectionsChange()
+  await nextTick()
+  projectsTitle.value?.focus({ preventScroll: true })
+}
+
 onMounted(load)
 </script>
 
@@ -215,10 +233,15 @@ onMounted(load)
       @unavailable="markUnavailable" @unauthenticated="emit('unauthenticated')" @session-changed="emit('session-changed')" />
     <div v-else class="projects-grid">
       <section v-if="!isDetail" class="surface project-collection" aria-labelledby="projects-list-title">
-        <h3 id="projects-list-title" class="surface-heading">Мои проекты</h3>
+        <h3 id="projects-list-title" ref="projectsTitle" class="surface-heading" tabindex="-1">Мои проекты</h3>
         <p v-if="groups.length === 0" class="surface-content">У вас пока нет проектов.</p>
         <section v-for="group in groups" :key="group.id" class="project-group" :aria-labelledby="'project-group-' + group.id">
-          <h4 :id="'project-group-' + group.id">{{ group.name }}</h4>
+          <div class="project-group-heading">
+            <h4 :id="'project-group-' + group.id">{{ group.name }}</h4>
+            <ProjectSectionActions v-if="group.ownerId === userId" :section-id="group.id" :section-name="group.name"
+              :account-id="userId" :name-limit="nameLimit" @renamed="updateSection" @removed="removeSection(group.id)"
+              @unauthenticated="emit('unauthenticated')" @session-changed="emit('session-changed')" />
+          </div>
           <p v-if="group.projects.length === 0" class="empty-group">В разделе пока нет проектов.</p>
           <ul v-else class="project-list">
             <li v-for="item in group.projects" :key="item.id" class="project-item">
@@ -342,14 +365,21 @@ onMounted(load)
   border-top: 1px solid var(--color-border);
 }
 
+.project-group-heading {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: .5rem;
+  padding: .65rem 1.6rem 0;
+}
+
 .project-group h4, .empty-group {
   margin: 0;
-  padding: 0.8rem 1.6rem 0;
   overflow-wrap: anywhere;
 }
 
 .empty-group {
-  padding-bottom: 0.8rem;
+  padding: 0.8rem 1.6rem;
 }
 
 .field-hint, .empty-group {

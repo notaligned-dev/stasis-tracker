@@ -44,12 +44,16 @@ php cli/stasis projects:update 1 --name="Новое название" --descript
 
 На экране «Проекты» можно создать раздел и выбрать его при создании проекта или в форме «О проекте». Разделы одноуровневые. Владелец проекта может перенести его между своими разделами или выбрать «Без раздела». Проект может иметь короткий код длиной до восьми латинских букв или цифр. Код начинается с буквы, сохраняется в верхнем регистре и уникален во всём трекере.
 
+В меню «⋯» рядом со своим разделом его можно переименовать или удалить. После подтверждения удаления проекты переходят в системную группу «Без раздела» и сохраняют свои доски, задачи и права доступа.
+
 ```sh
 php cli/stasis project-sections:create "Студия" --json
 php cli/stasis project-sections:list --json
+php cli/stasis project-sections:rename 2 "Новая студия" --json
 php cli/stasis projects:create "Аналитика" --code=SA --project-section=2 --json
 php cli/stasis projects:update 1 --code=ST --project-section=2 --json
 php cli/stasis projects:update 1 --project-section=none --json
+php cli/stasis project-sections:delete 2 --yes --json
 ```
 
 Для `--project-section` подставьте ID из `project-sections:list`. Параметр `--code=` очищает код. При наличии кода и раздела в JSON проекта возвращаются соответственно `code` и `projectSectionId`.

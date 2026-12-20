@@ -100,6 +100,14 @@ export function createProjectSection(name: string, accountId: number): Promise<P
   return writeProject(projectSections, 'POST', { name }, accountId)
 }
 
+export function renameProjectSection(id: number, name: string, accountId: number): Promise<ProjectSection> {
+  return writeProject(projectSections + '/' + id, 'PATCH', { name }, accountId)
+}
+
+export function deleteProjectSection(id: number, accountId: number): Promise<{ id: number }> {
+  return writeProject(projectSections + '/' + id, 'DELETE', undefined, accountId)
+}
+
 export function listProjects(): Promise<Project[]> {
   return fetch(collection).then(json<Project[]>)
 }

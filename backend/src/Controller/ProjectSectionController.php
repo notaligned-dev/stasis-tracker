@@ -37,13 +37,7 @@ final class ProjectSectionController
             return $denied;
         }
 
-        $payload = json_decode($request->getContent());
-        if (!$payload instanceof \stdClass || ['name'] !== array_keys(get_object_vars($payload))
-            || !is_string($payload->name) || str_contains($payload->name, "\0")) {
-            return $this->respond(['error' => 'invalid_project_section'], Response::HTTP_BAD_REQUEST);
-        }
-        $name = trim($payload->name);
-        if (1 !== preg_match('/\S/u', $name) || mb_strlen($name, 'UTF-8') > ProjectSection::NAME_MAX_LENGTH) {
+        if (null === $name = $this->readName($request)) {
             return $this->respond(['error' => 'invalid_project_section'], Response::HTTP_BAD_REQUEST);
         }
 
@@ -54,6 +48,59 @@ final class ProjectSectionController
         }
 
         return $this->respond($this->sectionData($section), Response::HTTP_CREATED);
+    }
+
+    #[Route('/{id<\d{1,10}>}', methods: ['PATCH'])]
+    public function rename(int $id, #[CurrentUser] ?User $user, Request $request): JsonResponse
+    {
+        if ($denied = $this->writeGuard->denial($user, $request)) {
+            return $denied;
+        }
+        if ($id < 1 || $id > 2147483647) {
+            return $this->sectionNotFound();
+        }
+        if (null === $name = $this->readName($request)) {
+            return $this->respond(['error' => 'invalid_project_section'], Response::HTTP_BAD_REQUEST);
+        }
+
+        try {
+            $section = $this->projects->renameSection($user, $id, $name);
+        } catch (ProjectOrganizationException $error) {
+            return $this->respond(['error' => $error->getMessage()], Response::HTTP_CONFLICT);
+        }
+
+        return null === $section ? $this->sectionNotFound() : $this->respond($this->sectionData($section));
+    }
+
+    #[Route('/{id<\d{1,10}>}', methods: ['DELETE'])]
+    public function delete(int $id, #[CurrentUser] ?User $user, Request $request): JsonResponse
+    {
+        if ($denied = $this->writeGuard->denial($user, $request)) {
+            return $denied;
+        }
+        if ($id < 1 || $id > 2147483647 || !$this->projects->deleteSection($user, $id)) {
+            return $this->sectionNotFound();
+        }
+
+        return $this->respond(['id' => $id]);
+    }
+
+    private function readName(Request $request): ?string
+    {
+        $payload = json_decode($request->getContent());
+        if (!$payload instanceof \stdClass || ['name'] !== array_keys(get_object_vars($payload))
+            || !is_string($payload->name) || str_contains($payload->name, "\0")) {
+            return null;
+        }
+
+        $name = trim($payload->name);
+
+        return 1 === preg_match('/\S/u', $name) && mb_strlen($name, 'UTF-8') <= ProjectSection::NAME_MAX_LENGTH ? $name : null;
+    }
+
+    private function sectionNotFound(): JsonResponse
+    {
+        return $this->respond(['error' => 'project_section_not_found'], Response::HTTP_NOT_FOUND);
     }
 
     private function sectionData(ProjectSection $section): array

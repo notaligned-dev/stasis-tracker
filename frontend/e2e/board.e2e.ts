@@ -1161,6 +1161,92 @@ test('разделы проектов и ключи общей задачи со
   expect(cli<BoardTask>('tasks:show', target.id, task.id)).toEqual(targetTask)
 })
 
+test('владелец переименовывает и удаляет разделы с сохранением проектов и доступа', async ({ browser, page }) => {
+  test.setTimeout(60_000)
+  const shared = cli<ProjectSection>('project-sections:create', 'Студия для удаления')
+  const empty = cli<ProjectSection>('project-sections:create', 'Пустой раздел для удаления')
+  const project = cli<Project>('projects:create', 'Проект из удалённого раздела', '--project-section=' + shared.id)
+  const second = cli<Project>('projects:create', 'Второй проект из раздела', '--project-section=' + shared.id)
+  const { id: columnId } = cli<ProjectBoard>('projects:board', project.id).sections[0]
+  const task = cli<BoardTask>('tasks:create', project.id, columnId, 'Задача остаётся на доске')
+  const member = cli<ProjectMember>('projects:members:add', project.id, 'board-member')
+  const memberCli = cliClient(process.env.STASIS_E2E_MEMBER_TOKEN)
+  const memberContext = await browser.newContext()
+  const boardPath = '/projects/' + project.id + '/board'
+  const group = (target: Page, name: string) => target.getByRole('region', { name, exact: true })
+  const menu = (target: Page, name: string) => target.getByLabel('Действия раздела «' + name + '»', { exact: true })
+  async function openAction(name: string, action: string) {
+    await menu(page, name).click()
+    await group(page, name).getByRole('button', { name: action, exact: true }).click()
+    return page.getByRole('dialog')
+  }
+
+  try {
+    const memberPage = await memberContext.newPage()
+    await signIn(memberPage, 'board-member')
+    await expect(group(memberPage, shared.name).getByRole('link', { name: project.name, exact: true })).toBeVisible()
+    await expect(menu(memberPage, shared.name)).toHaveCount(0)
+    expect(() => memberCli('project-sections:rename', shared.id, 'Чужое имя')).toThrow('Раздел проектов недоступен')
+    expect(() => memberCli('project-sections:delete', shared.id, '--yes')).toThrow('Раздел проектов недоступен')
+
+    await signIn(page, 'board-owner')
+    const boardPage = await page.context().newPage()
+    await boardPage.goto(boardPath)
+    const sidebar = boardPage.getByRole('navigation', { name: 'Проекты' })
+    await expect(sidebar.getByRole('group', { name: shared.name })).toBeVisible()
+    await page.bringToFront()
+
+    const rename = await openAction(shared.name, 'Переименовать…')
+    const input = rename.getByRole('textbox', { name: 'Название раздела' })
+    await expect(input).toBeFocused()
+    await input.fill('Отмена переименования')
+    await page.keyboard.press('Escape')
+    await expect(menu(page, shared.name)).toBeFocused()
+    await expect(group(page, shared.name)).toBeVisible()
+
+    await openAction(shared.name, 'Переименовать…')
+    await input.fill(empty.name.toLowerCase())
+    await rename.getByRole('button', { name: 'Сохранить', exact: true }).click()
+    await expect(rename.getByRole('alert')).toHaveText('У вас уже есть раздел с таким названием.')
+    const newName = 'Переименованная студия'
+    await input.fill(newName)
+    await rename.getByRole('button', { name: 'Сохранить', exact: true }).click()
+    await expect(group(page, newName).getByRole('link', { name: project.name, exact: true })).toBeVisible()
+    await expect(sidebar.getByRole('group', { name: newName })).toBeVisible()
+
+    const deletion = await openAction(newName, 'Удалить…')
+    await expect(deletion.getByRole('button', { name: 'Отмена' })).toBeFocused()
+    await deletion.getByRole('button', { name: 'Отмена' }).click()
+    await expect(group(page, newName)).toBeVisible()
+    await openAction(empty.name, 'Удалить…')
+    await deletion.getByRole('button', { name: 'Удалить раздел' }).click()
+    await expect(group(page, empty.name)).toHaveCount(0)
+    await expect(page.getByRole('heading', { name: 'Мои проекты' })).toBeFocused()
+
+    await page.getByLabel('Раздел проекта').selectOption({ label: newName })
+    await openAction(newName, 'Удалить…')
+    await deletion.getByRole('button', { name: 'Удалить раздел' }).click()
+    const ungrouped = group(page, 'Без раздела')
+    await expect(ungrouped.getByRole('link', { name: project.name, exact: true })).toHaveAttribute('href', '/projects/' + project.id)
+    await expect(ungrouped.getByRole('link', { name: second.name, exact: true })).toBeVisible()
+    await expect(page.getByLabel('Раздел проекта').locator('option:checked')).toHaveText('Без раздела')
+    await expect(menu(page, 'Без раздела')).toHaveCount(0)
+    await page.reload()
+    await expect(group(page, newName)).toHaveCount(0)
+    await expect(ungrouped.getByRole('link', { name: project.name, exact: true })).toBeVisible()
+    await expect(sidebar.getByRole('group', { name: 'Без раздела' }).getByRole('link', { name: project.name, exact: true })).toHaveAttribute('aria-current', 'page')
+    await memberPage.reload()
+    await expect(group(memberPage, 'Без раздела').getByRole('link', { name: project.name, exact: true })).toBeVisible()
+    await expect(memberPage.getByRole('link', { name: second.name, exact: true })).toHaveCount(0)
+    await memberPage.goto(boardPath)
+    await expect(memberPage.getByRole('button', { name: task.name, exact: true })).toBeVisible()
+    expect(memberCli<BoardTask>('tasks:show', project.id, task.id)).toEqual(task)
+  } finally {
+    await memberContext.close()
+    cli('projects:members:remove', project.id, member.id)
+  }
+})
+
 test('сайдбар группирует проекты и открывает выбранную доску одним переходом', async ({ page }) => {
   const section = cli<ProjectSection>('project-sections:create', 'Навигация — рабочие проекты')
   cli<ProjectSection>('project-sections:create', 'Навигация — пустой раздел')

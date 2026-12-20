@@ -676,6 +676,72 @@ final class ProjectTest extends WebTestCase
         self::assertArrayNotHasKey('key', $this->request('GET', $sourceTask, 200, headers: $owner));
     }
 
+    public function testOnlySectionOwnerCanRenameOrDeleteWithoutChangingItsProjects(): void
+    {
+        [$ownerId, $ownerLogin, $ownerToken] = $this->createAccount();
+        [$memberId, $memberLogin, $memberToken] = $this->createAccount();
+        [, , $outsiderToken] = $this->createAccount();
+        $owner = ['HTTP_AUTHORIZATION' => 'Bearer '.$ownerToken];
+        $member = ['HTTP_AUTHORIZATION' => 'Bearer '.$memberToken];
+        $outsider = ['HTTP_AUTHORIZATION' => 'Bearer '.$outsiderToken];
+        $sections = '/api/project-sections';
+
+        $shared = $this->request('POST', $sections, 201, ['name' => 'Студия'], $owner);
+        $empty = $this->request('POST', $sections, 201, ['name' => 'Пустой раздел'], $owner);
+        $sharedPath = $sections.'/'.$shared['id'];
+        $emptyPath = $sections.'/'.$empty['id'];
+        $source = $this->createProjectForBoard($owner);
+        $target = $this->createProjectForBoard($owner);
+        $sourceProject = $this->request('PATCH', $source, 200, ['code' => 'SA', 'projectSectionId' => $shared['id']], $owner);
+        $targetProject = $this->request('PATCH', $target, 200, ['projectSectionId' => $shared['id']], $owner);
+        $this->request('POST', $source.'/members', 200, ['login' => $memberLogin], $owner);
+        $column = $this->request('GET', $source.'/board', 200, headers: $owner)['sections'][0]['id'];
+        $taskPath = $source.'/tasks/'.$this->createBoardTask($source, $column, 'Исходная задача', $owner);
+        $task = $this->request('GET', $taskPath, 200, headers: $member);
+        $roster = $this->request('GET', $source.'/members', 200, headers: $member);
+
+        $renamed = $shared;
+        $renamed['name'] = 'Новая студия';
+        self::assertSame($renamed, $this->request('PATCH', $sharedPath, 200, ['name' => '  Новая студия  '], $owner));
+        self::assertSame($renamed, $this->request('PATCH', $sharedPath, 200, ['name' => 'Новая студия'], $owner));
+        self::assertSame([$renamed], $this->request('GET', $sections, 200, headers: $member));
+        self::assertSame($sourceProject, $this->request('GET', $source, 200, headers: $member));
+        self::assertSame(['error' => 'project_section_name_taken'],
+            $this->request('PATCH', $sharedPath, 409, ['name' => 'пустой раздел'], $owner));
+        foreach (['{"name":" "}', '{"name":"x","ownerId":0}', '{"name":"\u0000"}', json_encode(['name' => str_repeat('я', 256)])] as $invalid) {
+            self::assertSame(['error' => 'invalid_project_section'], $this->request('PATCH', $sharedPath, 400, $invalid, $owner));
+        }
+
+        $missing = ['error' => 'project_section_not_found'];
+        $memberWeb = ['HTTP_X_CSRF_TOKEN' => $this->signIn($memberLogin)];
+        foreach ([$member, $outsider, $memberWeb] as $headers) {
+            self::assertSame($missing, $this->request('PATCH', $sharedPath, 404, ['name' => 'Чужой раздел'], $headers));
+            self::assertSame($missing, $this->request('DELETE', $sharedPath, 404, headers: $headers));
+        }
+
+        $ownerWeb = ['HTTP_X_CSRF_TOKEN' => $this->signIn($ownerLogin), 'HTTP_X_STASIS_ACCOUNT_ID' => (string) $ownerId];
+        $this->request('PATCH', $sharedPath, 403, ['name' => 'Без CSRF']);
+        $this->request('DELETE', $sharedPath, 403);
+        $this->request('DELETE', $sharedPath, 409, headers: array_replace($ownerWeb, ['HTTP_X_STASIS_ACCOUNT_ID' => (string) $memberId]));
+        self::assertSame([$renamed, $empty], $this->request('GET', $sections, 200, headers: $owner));
+        self::assertSame(['id' => $empty['id']], $this->request('DELETE', $emptyPath, 200, headers: $owner));
+        self::assertSame(['id' => $shared['id']], $this->request('DELETE', $sharedPath, 200, headers: $ownerWeb));
+        foreach ([$sharedPath, $emptyPath, $sections.'/0'] as $deleted) {
+            self::assertSame($missing, $this->request('PATCH', $deleted, 404, ['name' => 'Раздел'], $owner));
+            self::assertSame($missing, $this->request('DELETE', $deleted, 404, headers: $owner));
+        }
+
+        unset($sourceProject['projectSectionId'], $targetProject['projectSectionId']);
+        self::assertSame([], $this->request('GET', $sections, 200, headers: $owner));
+        self::assertSame([], $this->request('GET', $sections, 200, headers: $member));
+        self::assertSame([$sourceProject, $targetProject], $this->request('GET', self::COLLECTION, 200, headers: $owner));
+        self::assertSame([$sourceProject], $this->request('GET', self::COLLECTION, 200, headers: $member));
+        self::assertSame($roster, $this->request('GET', $source.'/members', 200, headers: $member));
+        self::assertSame($task, $this->request('GET', $taskPath, 200, headers: $member));
+        $this->request('GET', $target.'/board', 404, headers: $member);
+        $this->request('GET', $source.'/board', 404, headers: $outsider);
+    }
+
     public function testGlobalTaskLookupUsesOnlyAccessiblePlacementsAndCurrentKeys(): void
     {
         [, , $ownerToken] = $this->createAccount();

@@ -19,6 +19,23 @@ $section = ['id' => 3, 'name' => 'Студия', 'ownerId' => 7];
 $sectionBody = json_encode($section, JSON_THROW_ON_ERROR);
 expectJson(request(['project-sections:list'], $token, 'GET /api/project-sections HTTP/1.1', '200 OK', "[$sectionBody]"), [$section]);
 expectJson(request(['project-sections:create', 'Студия'], $token, 'POST /api/project-sections HTTP/1.1', '201 Created', $sectionBody, requestData: ['name' => 'Студия']), $section);
+$renamed = array_replace($section, ['name' => 'Лаборатория']);
+expectJson(request(
+    ['project-sections:rename', '3', 'Лаборатория'],
+    $token,
+    'PATCH /api/project-sections/3 HTTP/1.1',
+    '200 OK',
+    json_encode($renamed, JSON_THROW_ON_ERROR),
+    requestData: ['name' => 'Лаборатория'],
+), $renamed);
+expectJson(request(['project-sections:delete', '3', '--yes'], $token, 'DELETE /api/project-sections/3 HTTP/1.1', '200 OK', '{"id":3}'), ['id' => 3]);
+expectError(request(
+    ['project-sections:delete', '3', '--yes'],
+    $token,
+    'DELETE /api/project-sections/3 HTTP/1.1',
+    '404 Not Found',
+    '{"error":"project_section_not_found"}',
+), 'Раздел проектов недоступен', $token);
 
 $organized = $project + ['code' => 'SA', 'projectSectionId' => 3];
 expectJson(request(
@@ -64,5 +81,7 @@ $process = startCli(['projects:show', '0', '--json', '--no-interaction'], null, 
 expectError(readResult($process, $pipes), 'ID', $token);
 $process = startCli(['projects:update', '42', '--json', '--no-interaction'], null, $token, $pipes);
 expectError(readResult($process, $pipes), '--name', $token);
+$process = startCli(['project-sections:delete', '3', '--json', '--no-interaction'], null, $token, $pipes);
+expectError(readResult($process, $pipes), '--yes', $token);
 
 fwrite(STDOUT, 'project command checks passed.'.PHP_EOL);

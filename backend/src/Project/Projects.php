@@ -8,6 +8,7 @@ use App\Entity\Project;
 use App\Entity\ProjectSection;
 use App\Entity\User;
 use Doctrine\DBAL\Exception\UniqueConstraintViolationException;
+use Doctrine\DBAL\LockMode;
 use Doctrine\ORM\EntityManagerInterface;
 use Doctrine\ORM\QueryBuilder;
 
@@ -63,6 +64,42 @@ final class Projects
         return $section;
     }
 
+    public function renameSection(User $owner, int $id, string $name): ?ProjectSection
+    {
+        try {
+            return $this->manager->wrapInTransaction(function () use ($owner, $id, $name): ?ProjectSection {
+                $section = $this->findOwnedSection($owner, $id, LockMode::PESSIMISTIC_WRITE);
+                $section?->rename($name);
+
+                return $section;
+            });
+        } catch (UniqueConstraintViolationException $error) {
+            throw new ProjectOrganizationException('project_section_name_taken', previous: $error);
+        }
+    }
+
+    public function deleteSection(User $owner, int $id): bool
+    {
+        // The foreign key ungroups projects atomically with the section deletion.
+        return 1 === $this->manager->getConnection()->delete('project_section', [
+            'id' => $id,
+            'owner_id' => $owner->getId(),
+        ]);
+    }
+
+    private function findOwnedSection(User $owner, int $id, LockMode $lock): ?ProjectSection
+    {
+        return $this->manager->createQueryBuilder()
+            ->select('section')
+            ->from(ProjectSection::class, 'section')
+            ->where('section.id = :id AND section.owner = :owner')
+            ->setParameter('id', $id)
+            ->setParameter('owner', $owner)
+            ->getQuery()
+            ->setLockMode($lock)
+            ->getOneOrNullResult();
+    }
+
     public function findAccountByLogin(string $login): ?User
     {
         return $this->manager->getRepository(User::class)->findOneBy(['login' => $login]);
@@ -100,22 +137,24 @@ final class Projects
 
     public function update(User $user, int $id, array $fields): ?Project
     {
-        $project = $this->findOwnedBy($user, $id);
-        if (null !== $project) {
-            $this->organize($project, $fields);
-            $project->updateDetails($fields['name'] ?? null, $fields['description'] ?? null);
-            $this->flushProject();
-        }
+        return $this->manager->wrapInTransaction(function () use ($user, $id, $fields): ?Project {
+            $project = $this->findOwnedBy($user, $id);
+            if (null !== $project) {
+                $this->organize($project, $fields);
+                $project->updateDetails($fields['name'] ?? null, $fields['description'] ?? null);
+                $this->flushProject();
+            }
 
-        return $project;
+            return $project;
+        });
     }
 
     private function organize(Project $project, array $fields): void
     {
         if (array_key_exists('projectSectionId', $fields)) {
             $sectionId = $fields['projectSectionId'];
-            $section = null === $sectionId ? null : $this->manager->getRepository(ProjectSection::class)
-                ->findOneBy(['id' => $sectionId, 'owner' => $project->getOwner()]);
+            $section = null === $sectionId ? null
+                : $this->findOwnedSection($project->getOwner(), $sectionId, LockMode::PESSIMISTIC_READ);
             if (null !== $sectionId && null === $section) {
                 throw new ProjectOrganizationException('project_section_not_found');
             }
