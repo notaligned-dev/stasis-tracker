@@ -25,7 +25,7 @@ import TaskPlacementForm from './TaskPlacementForm.vue'
 import { TaskDrafts } from './TaskDrafts'
 import {
   createTask, getProject, getProjectBoard, getTask, moveTask, placeTask, ProjectRequestError, saveSection, updateTask,
-  getTaskById, type TaskDetails, type BoardSection, type BoardTask, type Project, type ProjectBoard, type ProjectFields, type ProjectView, type TaskField, type TaskPlacement,
+  getTaskById, type TaskDetails, type BoardTask, type Project, type ProjectBoard, type ProjectFields, type ProjectView, type TaskField, type TaskPlacement,
 } from './projectApi'
 import { getSession } from './sessionApi'
 
@@ -398,38 +398,40 @@ async function save(write: () => Promise<string | void>, confirmation: string, s
   if (focus !== undefined) await restoreFocus(focus)
 }
 
-function addSection(fields: Partial<ProjectFields>) {
+function saveColumn(fields: Partial<ProjectFields>, sectionId?: number) {
   const name = fields.name
   if (name === undefined) return
   void save(async () => {
-    const section = await saveSection(props.projectId, name)
-    board.value?.sections.push({ ...section, tasks: [] })
-  }, 'Колонка добавлена.')
+    const updated = await saveSection(props.projectId, name, sectionId)
+    const sections = board.value?.sections
+    const section = sections?.find(({ id }) => id === updated.id)
+    if (section) section.name = updated.name
+    else if (sectionId === undefined) sections?.push({ ...updated, tasks: [] })
+    await selection.revalidate()
+  }, sectionId === undefined ? 'Колонка добавлена.' : 'Название колонки сохранено.')
 }
 
-function renameSection(section: BoardSection, fields: Partial<ProjectFields>) {
-  const name = fields.name
-  if (name === undefined) return
+function addTask(sectionId: number, fields: Partial<ProjectFields>) {
   void save(async () => {
-    section.name = (await saveSection(props.projectId, name, section.id)).name
-  }, 'Название колонки сохранено.')
-}
-
-function addTask(section: BoardSection, fields: Partial<ProjectFields>) {
-  void save(async () => {
-    const task = await createTask(props.projectId, { ...fields, sectionId: section.id })
-    section.tasks.push(task)
-    return 'task-title-' + task.id
+    const task = await createTask(props.projectId, { ...fields, sectionId })
+    const section = board.value?.sections.find(({ id }) => id === task.sectionId)
+    if (section && !section.tasks.some(({ id }) => id === task.id)) section.tasks.push(task)
+    await selection.revalidate()
+    if (visibleSections.value.some(({ tasks }) => tasks.some(({ id }) => id === task.id))) {
+      return 'task-title-' + task.id
+    }
   }, 'Задача создана.')
 }
 
-function editTask(task: BoardTask, fields: Partial<ProjectFields>) {
+function editTask(taskId: number, fields: Partial<ProjectFields>) {
   const savedDraft = editorDraft.value
   void save(async () => {
     const accountId = await verifyEditorAccount()
-    const updated = await updateTask(props.projectId, task.id, fields, accountId)
-    Object.assign(task, updated, { key: updated.key })
-    drafts.clearSaved(task.id, savedDraft)
+    const updated = await updateTask(props.projectId, taskId, fields, accountId)
+    const task = boardTask(updated.id)
+    if (task) Object.assign(task, { name: updated.name, description: updated.description, key: updated.key })
+    drafts.clearSaved(taskId, savedDraft)
+    await selection.revalidate()
   }, 'Задача сохранена.', 'task')
 }
 
@@ -677,7 +679,7 @@ onMounted(() => {
         </div>
         <BoardEditor v-if="inlineEditing?.kind === 'new-section'" v-show="view === 'board'" class="new-section"
           title="Новая колонка" submit-label="Создать колонку"
-          :pending="pending" :error="inlineError" @submit="addSection" @cancel="cancelInline" />
+          :pending="pending" :error="inlineError" @submit="saveColumn($event)" @cancel="cancelInline" />
 
         <div v-if="showEmptySelection" class="surface selection-empty">
           <h3>Задачи не найдены</h3>
@@ -705,10 +707,10 @@ onMounted(() => {
             </div>
             <BoardEditor v-if="inlineEditing?.kind === 'rename-section' && inlineEditing.sectionId === section.id"
               title="Переименование колонки" submit-label="Сохранить название колонки" :initial="section"
-              :pending="pending" :error="inlineError" @submit="renameSection(section, $event)" @cancel="cancelInline" />
+              :pending="pending" :error="inlineError" @submit="saveColumn($event, section.id)" @cancel="cancelInline" />
             <BoardEditor v-if="inlineEditing?.kind === 'new-task' && inlineEditing.sectionId === section.id" class="new-task"
               title="Новая задача" submit-label="Создать задачу" task
-              :pending="pending" :error="inlineError" @submit="addTask(section, $event)" @cancel="cancelInline" />
+              :pending="pending" :error="inlineError" @submit="addTask(section.id, $event)" @cancel="cancelInline" />
             <button v-else :id="'add-task-' + section.id" class="button column-add" type="button" :disabled="pending || !!inlineEditing"
               @click="beginInline({ kind: 'new-task', sectionId: section.id }, 'add-task-' + section.id)">
               <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true">
@@ -767,7 +769,7 @@ onMounted(() => {
         <BoardEditor v-if="editorInitial"
           title="Редактирование задачи" submit-label="Сохранить задачу" :initial="editorInitial" :draft="editorDraft" task pane
           :pending="pending" :error="taskError" @draft="updateDraft(activeTask.task.id, $event)"
-          @submit="editTask(activeTask.task, $event)" @cancel="cancelTaskEdit(activeTask.task.id)" />
+          @submit="editTask(activeTask.task.id, $event)" @cancel="cancelTaskEdit(activeTask.task.id)" />
         <TaskDiscussionTabs v-else in-panel :task-id="activeTask.task.id" :account-id="userId" :history-revision="historyRevision + completion.revision(activeTask.task.id)"
           @unauthenticated="emit('unauthenticated')">
           <p v-if="activeTask.task.description" class="full-description" tabindex="0">{{ activeTask.task.description }}</p>
