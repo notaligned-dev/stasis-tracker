@@ -1007,13 +1007,16 @@ for (const [surface, failure] of [
 
     if (failure === 422) {
       const membership = cli<ProjectMember>('projects:members:add', project.id, 'board-member')
+      const loginInput = page.getByLabel('Логин', { exact: true })
       try {
         await page.getByRole('button', { name: 'Выйти' }).click()
+        await expect(loginInput).toBeVisible()
         await signIn(page, 'board-member', taskPath)
         await expect(inputA).toHaveValue('1')
         await expect(inputB).toHaveValue(savedB)
         await expect(editor.getByRole('alert')).toHaveCount(0)
         await page.getByRole('button', { name: 'Выйти' }).click()
+        await expect(loginInput).toBeVisible()
         await signIn(page, 'board-owner', taskPath)
         await expect(inputA).toHaveValue(draftA)
         await expect(errorA).toBeVisible()
