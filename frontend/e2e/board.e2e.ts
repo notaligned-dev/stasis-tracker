@@ -757,6 +757,127 @@ test('запись значения завершается после закры
   expect(cli<TaskField[]>('tasks:fields', second.id)).toContainEqual({ ...field, value: 'Другое значение' })
 })
 
+for (const [surface, failure] of [
+  ['панель с доски', 500],
+  ['постоянная страница', 422],
+  ['панель связанной задачи', 'connectionreset'],
+] as const) {
+  test('SA-137: независимые черновики полей — ' + surface, async ({ page }) => {
+    test.setTimeout(60_000)
+    const project = cli<Project>('projects:create', 'Проверка черновиков полей')
+    const section = cli<ProjectBoard>('projects:board', project.id).sections[0]
+    const first = cli<BoardTask>('tasks:create', project.id, section.id, 'Задача с черновиком')
+    const second = cli<BoardTask>('tasks:create', project.id, section.id, 'Другая задача')
+    const a = cli<TaskFieldDefinition>('projects:field-create', project.id, 'number', 'Баллы')
+    const b = cli<TaskFieldDefinition>('projects:field-create', project.id, 'text', 'Отметка')
+    cli('tasks:relation-add', second.id, first.id, 'waits_for')
+    cli('tasks:field-set', first.id, a.key, '1')
+    cli('tasks:field-set', first.id, b.key, 'Исходная отметка')
+    cli('tasks:field-set', second.id, a.key, '9')
+
+    const boardPath = '/projects/' + project.id + '/board'
+    const taskPath = '/tasks/' + first.id
+    const initialPath = failure === 422 ? taskPath : boardPath
+    const editor = page.getByRole('region', { name: 'Поля задачи', exact: true })
+    const inputA = editor.getByLabel(a.name, { exact: true })
+    const inputB = editor.getByLabel(b.name, { exact: true })
+    const errorA = editor.getByRole('alert').filter({ hasText: '«Баллы»' })
+    const errorB = editor.getByRole('alert').filter({ hasText: '«Отметка»' })
+    const retry = (field: TaskFieldDefinition) =>
+      editor.getByRole('button', { name: 'Повторить сохранение поля «' + field.name + '»' })
+    const urlA = '**/api/tasks/' + first.id + '/fields/' + a.key
+    const draftA = failure === 422 ? 'не число' : '5'
+    const savedB = 'Новая отметка'
+    const draftB = failure === 500 ? 'Вторая отметка' : savedB
+
+    async function openFirst() {
+      if (failure === 422) await page.goto(taskPath)
+      else if (failure === 'connectionreset') await page.locator('#relation-' + first.id).click()
+      else await page.locator('#task-title-' + first.id).click()
+      await expect(inputA).toBeEditable()
+    }
+
+    async function enter(input: Locator, value: string) {
+      await input.fill(value)
+      await input.press('Enter')
+    }
+
+    function savedFields() {
+      return Object.fromEntries(cli<TaskField[]>('tasks:fields', first.id).map(field => [field.key, field.value]))
+    }
+
+    await signIn(page, 'board-owner', initialPath)
+    if (failure === 'connectionreset') await page.locator('#task-title-' + second.id).click()
+    if (failure !== 422) await openFirst()
+    await expect(inputA).toHaveValue('1')
+    if (failure === 500) {
+      await page.route(urlA, route => route.fulfill({ status: 500, json: { error: 'test_failure' } }), { times: 1 })
+    } else if (failure === 'connectionreset') {
+      await page.route(urlA, route => route.abort('connectionreset'), { times: 1 })
+    }
+    await enter(inputA, draftA)
+    await expect(errorA).toHaveText(failure === 422
+      ? 'Проверьте значение поля «Баллы».'
+      : 'Не удалось сохранить поле «Баллы». Попробуйте ещё раз.')
+    await expect(retry(a)).toHaveCount(failure === 422 ? 0 : 1)
+    await enter(inputB, savedB)
+    await expect(editor.getByRole('status')).toHaveText('Значение поля «Отметка» сохранено.')
+    await expect(inputA).toBeEditable()
+    await expect(inputA).toHaveValue(draftA)
+    await expect(errorA).toBeVisible()
+    expect(savedFields()).toMatchObject({ [a.key]: '1', [b.key]: savedB })
+    if (failure === 500) {
+      await page.route('**/api/tasks/' + first.id + '/fields/' + b.key,
+        route => route.fulfill({ status: 500, json: { error: 'test_failure' } }), { times: 1 })
+      await enter(inputB, draftB)
+      await expect(errorB).toBeVisible()
+      await expect(errorA).toBeVisible()
+    }
+
+    if (failure === 422) await page.goto('/tasks/' + second.id)
+    else if (failure === 'connectionreset') await page.locator('#relation-' + second.id).click()
+    else await page.locator('#task-title-' + second.id).click()
+    await expect(inputA).toHaveValue('9')
+    await expect(editor.getByRole('alert')).toHaveCount(0)
+    await openFirst()
+    await expect(inputA).toHaveValue(draftA)
+    await expect(inputB).toHaveValue(draftB)
+    await expect(errorA).toBeVisible()
+
+    if (failure === 422) {
+      const membership = cli<ProjectMember>('projects:members:add', project.id, 'board-member')
+      try {
+        await page.getByRole('button', { name: 'Выйти' }).click()
+        await signIn(page, 'board-member', taskPath)
+        await expect(inputA).toHaveValue('1')
+        await expect(inputB).toHaveValue(savedB)
+        await expect(editor.getByRole('alert')).toHaveCount(0)
+        await page.getByRole('button', { name: 'Выйти' }).click()
+        await signIn(page, 'board-owner', taskPath)
+        await expect(inputA).toHaveValue(draftA)
+        await expect(errorA).toBeVisible()
+      } finally {
+        cli('projects:members:remove', project.id, membership.id)
+      }
+      await enter(inputA, '5')
+    } else {
+      await retry(a).click()
+    }
+    await expect(editor.getByRole('status')).toHaveText('Значение поля «Баллы» сохранено.')
+    await expect(inputA).toHaveValue('5')
+    await expect(inputB).toHaveValue(draftB)
+    expect(savedFields()).toMatchObject({ [a.key]: '5', [b.key]: savedB })
+    if (failure === 500) {
+      await expect(errorB).toBeVisible()
+      await expect(errorA).toHaveCount(0)
+      await retry(b).click()
+      await expect(editor.getByRole('status')).toHaveText('Значение поля «Отметка» сохранено.')
+    }
+    await expect(editor.getByRole('alert')).toHaveCount(0)
+    expect(savedFields()).toMatchObject({ [a.key]: '5', [b.key]: draftB })
+  })
+}
+
 test('список сохраняет числовой порядок задач после перестановки, переименования и смены колонки', async ({ page }) => {
   test.setTimeout(60_000)
   const code = 'L' + Date.now().toString(36).slice(-7).toUpperCase()

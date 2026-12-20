@@ -19,7 +19,7 @@ import TaskFieldValues from './TaskFieldValues.vue'
 import ProjectViewFields from './ProjectViewFields.vue'
 import BoardViewTools from './BoardViewTools.vue'
 import { boardSortLabel, conditionLabel, defaultSort, taskCount, useBoardSelection } from './boardSelection'
-import { useTaskFieldWrites } from './taskFieldWrites'
+import { taskFieldError, useTaskFieldWrites } from './taskFieldWrites'
 import TaskMoveForm from './TaskMoveForm.vue'
 import TaskPlacementForm from './TaskPlacementForm.vue'
 import { TaskDrafts } from './TaskDrafts'
@@ -104,12 +104,16 @@ const activeTask = computed(() => {
 })
 const fieldSaveErrors = computed(() => {
   const action = taskAction.value
-  const taskWithVisibleEditor = action?.kind === 'view-task' && !editorInitial.value ? action.taskId : undefined
-  const errors: { taskId: number; text: string }[] = []
-  for (const [taskId, write] of taskFieldWrites.states) {
-    if (write.pending || taskId === taskWithVisibleEditor) continue
+  const taskWithVisibleEditor = relatedId.value ?? (action?.kind === 'view-task' && !editorInitial.value ? action.taskId : undefined)
+  const errors: { key: string; text: string }[] = []
+  for (const [taskId, fields] of taskFieldWrites.failures) {
+    if (taskId === taskWithVisibleEditor) continue
     const task = boardTask(taskId)
-    if (task) errors.push({ taskId, text: 'Задача «' + task.name + '». ' + write.error })
+    if (!task) continue
+    for (const [fieldKey, failure] of fields) {
+      if (fieldKey === taskFieldWrites.pending.get(taskId)?.key) continue
+      errors.push({ key: taskId + ':' + fieldKey, text: 'Задача «' + task.name + '». ' + taskFieldError(failure.name, failure.retryable) })
+    }
   }
   return errors
 })
@@ -448,7 +452,7 @@ function acceptFieldWrite(taskId: number, fields: TaskField[]) {
   recentFieldWrites.set(taskId, { revision: ++fieldWriteRevision, fields })
   updateFieldValues(taskId, fields)
   selection.revalidate()
-  if (taskAction.value?.taskId === taskId) historyRevision.value++
+  if (taskAction.value?.taskId === taskId || relatedId.value === taskId) historyRevision.value++
 }
 
 function addPlacement(taskId: number, targetProjectId: number, sectionId: number) {
@@ -601,7 +605,7 @@ onMounted(() => {
         <button class="button" type="button" @click="load()">Повторить</button>
       </template>
       <template v-else-if="board && project">
-        <p v-for="failure in fieldSaveErrors" :key="failure.taskId" class="message" role="alert">{{ failure.text }}</p>
+        <p v-for="failure in fieldSaveErrors" :key="failure.key" class="message" role="alert">{{ failure.text }}</p>
         <div class="board-header">
           <h2 id="board-title" class="page-title" tabindex="-1">{{ project.name }}</h2>
           <div class="board-view-controls">
@@ -735,7 +739,8 @@ onMounted(() => {
     </section>
     <TaskRelatedPanel v-if="relatedId !== undefined && taskAction" id="task-panel" class="board-task-panel"
       :key="relatedId" :task-id="relatedId" :project-id="projectId" :account-id="userId"
-      :completion="completion" @navigate="navigateRelationship" @changed="relationshipsChanged" @dismiss="closeTask"
+      :completion="completion" :field-writes="taskFieldWrites" :field-revision="historyRevision"
+      @navigate="navigateRelationship" @changed="relationshipsChanged" @dismiss="closeTask"
       @unauthenticated="emit('unauthenticated')" @session-changed="emit('session-changed')" />
     <TaskPanel v-else-if="activeTask && taskAction && board && !loadError" id="task-panel" class="board-task-panel"
       :class="{ 'has-custom-task-fields': activeTask.task.fields?.some(field => field.key !== 'deadline') }"
@@ -765,9 +770,8 @@ onMounted(() => {
           @unauthenticated="emit('unauthenticated')">
           <p v-if="activeTask.task.description" class="full-description" tabindex="0">{{ activeTask.task.description }}</p>
           <p v-else class="empty-description">Описание пока не добавлено.</p>
-          <TaskFieldValues :task-id="activeTask.task.id" :initial="activeTask.task.fields"
-            :write="taskFieldWrites.states.get(activeTask.task.id)" :persist="taskFieldWrites.save"
-            @values="updateFieldValues" @save="taskFieldWrites.save" @unauthenticated="emit('unauthenticated')" />
+          <TaskFieldValues :task-id="activeTask.task.id" :initial="activeTask.task.fields" :writes="taskFieldWrites"
+            @values="updateFieldValues" @unauthenticated="emit('unauthenticated')" />
           <TaskRelationships v-if="relationshipDetails" :task="relationshipDetails" :account-id="userId" :project-id="projectId" in-panel :focus-relation="typeof returnFocusId === 'string' ? returnFocusId : undefined"
             :completion="completion" @navigate="navigateRelationship" @changed="relationshipsChanged"
             @unauthenticated="emit('unauthenticated')" @session-changed="emit('session-changed')" />

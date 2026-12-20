@@ -195,8 +195,8 @@ onBeforeUnmount(() => controller.abort())
       <p v-if="task.description" class="task-description">{{ task.description }}</p>
       <p v-else class="task-description empty">Описание пока не добавлено.</p>
       <p v-if="restoreError" class="message" role="alert">{{ restoreError }}</p>
-      <TaskFieldValues :task-id="task.id" :initial="taskFields" :write="fieldWrites.states.get(task.id)" :persist="fieldWrites.save" :read-only="!!task.archivedAt"
-        @values="acceptFields" @save="fieldWrites.save" @unauthenticated="emit('unauthenticated')" />
+      <TaskFieldValues :task-id="task.id" :initial="taskFields" :writes="fieldWrites" :read-only="!!task.archivedAt"
+        @values="acceptFields" @unauthenticated="emit('unauthenticated')" />
       <TaskRelationships :task="task" :account-id="accountId" :project-id="archiveProjectId"
         :completion="completion" @changed="relationshipsChanged" @unauthenticated="emit('unauthenticated')" @session-changed="emit('session-changed')" />
       <footer v-if="!task.archivedAt">

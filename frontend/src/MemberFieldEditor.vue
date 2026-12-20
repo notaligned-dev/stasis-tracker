@@ -3,7 +3,7 @@ import { computed, nextTick, ref, useId } from 'vue'
 import { getProjectMembers, type ProjectMember, type TaskField } from './projectApi'
 
 const props = defineProps<{ field: TaskField; disabled: boolean; triggerId: string }>()
-const emit = defineEmits<{ select: [id: string] }>()
+const emit = defineEmits<{ select: [id: string, label: string] }>()
 const id = useId()
 const menu = ref(false)
 const input = ref<HTMLInputElement | null>(null)
@@ -44,7 +44,7 @@ function close() {
 }
 
 function select(member: ProjectMember) {
-  emit('select', String(member.id))
+  emit('select', String(member.id), member.login)
   close()
 }
 
