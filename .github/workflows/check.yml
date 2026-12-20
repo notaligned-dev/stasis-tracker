@@ -30,6 +30,26 @@ jobs:
             php -d disable_functions=link,symlink,exec,shell_exec,proc_open tools/web-hosting/tests/installer.php
         env:
           POSTGRES_PASSWORD: pr-only
+      - name: Test web hosting backup and restore on MySQL 8.4
+        env:
+          POSTGRES_PASSWORD: pr-only
+        run: |
+          clients=$(mktemp -d)
+          trap 'rm -rf -- "$clients"' EXIT
+          docker compose cp mysql-test:/usr/bin/mysql "$clients/mysql"
+          docker compose cp mysql-test:/usr/bin/mysqldump "$clients/mysqldump"
+          # The Oracle mysql client links libncurses.so.6, absent in the PHP image.
+          docker compose exec -T mysql-test cat /usr/lib64/libncurses.so.6 > "$clients/libncurses.so.6"
+          docker compose exec -T mysql-test sh -c 'MYSQL_PWD="$MYSQL_ROOT_PASSWORD" exec mysql --user=root' \
+            < tools/web-hosting/tests/mysql-backup-databases.sql
+          docker compose run --rm --no-deps \
+            --volume "$clients:/mysql-clients:ro" \
+            --volume "$PWD/tools/web-hosting:/checks/tools/web-hosting:ro" backend-mysql-test \
+            bash -ec '
+              install -m 0644 /mysql-clients/libncurses.so.6 /usr/local/lib/
+              ldconfig
+              exec bash /checks/tools/web-hosting/tests/mysql-backup.sh /mysql-clients
+            '
       - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
         with:
           node-version: '24'
