@@ -3,6 +3,7 @@
 namespace App\Board;
 
 use App\Database\Sql;
+use App\Project\ProjectWriteLock;
 use Doctrine\DBAL\ArrayParameterType;
 use Doctrine\DBAL\Connection;
 use Doctrine\DBAL\ParameterType;
@@ -51,11 +52,12 @@ final class Boards
         return $this->connection->fetchAllAssociative(
             TaskVisibility::forTask($this->connection).<<<'SQL'
              SELECT task.name, task.description, task.archived_at, task.completed, placement.project_id, placement.project_name,
-                    placement.code, section.id AS section_id, section.name AS section_name, placement.position,
+                    placement.code, placement.project_archived_at, section.id AS section_id, section.name AS section_name, placement.position,
+                    NOT EXISTS (SELECT 1 FROM active_visible_task) AS project_read_only,
                     CASE WHEN task.archived_at IS NOT NULL AND placement.project_id IS NOT NULL AND NOT EXISTS (
                         SELECT 1 FROM task_placement other
                         JOIN project board ON board.id = other.project_id
-                        WHERE other.task_id = task.id AND board.owner_id <> :owner_id
+                        WHERE other.task_id = task.id AND (board.owner_id <> :owner_id OR board.archived_at IS NOT NULL)
                     ) THEN COALESCE((
                         SELECT MAX(event.id) FROM task_history event
                         WHERE event.task_id = task.id AND event.operation = 'archived'
@@ -69,10 +71,12 @@ final class Boards
         );
     }
 
-    public function createSection(int $projectId, string $name): array
+    public function createSection(int $projectId, string $name): ?array
     {
-        return $this->connection->transactional(function () use ($projectId, $name): array {
-            $this->lockBoard($projectId);
+        return $this->connection->transactional(function () use ($projectId, $name): ?array {
+            if (!$this->lockBoard($projectId)) {
+                return null;
+            }
             $id = Sql::insertId($this->connection,
                 'INSERT INTO board_section (project_id, name, position)
                  SELECT ?, ?, COALESCE(MAX(position) + 1, 0) FROM board_section WHERE project_id = ?',
@@ -85,16 +89,20 @@ final class Boards
 
     public function renameSection(int $projectId, int $sectionId, string $name): ?array
     {
-        $updated = $this->connection->update('board_section', ['name' => $name], ['project_id' => $projectId, 'id' => $sectionId]);
+        return $this->connection->transactional(function () use ($projectId, $sectionId, $name): ?array {
+            if (!$this->lockBoard($projectId)) {
+                return null;
+            }
+            $updated = $this->connection->update('board_section', ['name' => $name], ['project_id' => $projectId, 'id' => $sectionId]);
 
-        return $updated ? ['id' => $sectionId, 'name' => $name] : null;
+            return $updated ? ['id' => $sectionId, 'name' => $name] : null;
+        });
     }
 
     public function createTask(int $projectId, int $sectionId, string $name, string $description, int $authorId): ?array
     {
         return $this->connection->transactional(function () use ($projectId, $sectionId, $name, $description, $authorId): ?array {
-            $this->lockBoard($projectId);
-            if (!$this->sectionExists($projectId, $sectionId)) {
+            if (!$this->lockBoard($projectId) || !$this->sectionExists($projectId, $sectionId)) {
                 return null;
             }
 
@@ -128,9 +136,15 @@ final class Boards
     public function addPlacement(array $task, int $projectId, int $sectionId, int $authorId, ?int $sourceProjectId = null): array|string
     {
         $taskId = (int) $task['id'];
-        $this->lockBoard($projectId);
+        $projects = null === $sourceProjectId ? [$projectId] : [$projectId, $sourceProjectId];
+        sort($projects, SORT_NUMERIC);
+        foreach ($projects as $id) {
+            if (!$this->lockBoard($id)) {
+                return $id === $projectId ? 'section_not_found' : 'task_not_found';
+            }
+        }
         $allowed = $this->connection->fetchOne(TaskVisibility::PROJECTS.<<<'SQL'
-            SELECT id FROM visible_projects WHERE id = :project_id
+            SELECT id FROM visible_projects WHERE id = :project_id AND archived_at IS NULL
             SQL, ['project_id' => $projectId, 'owner_id' => $authorId, 'member_id' => $authorId]);
         if (false === $allowed || !$this->sectionExists($projectId, $sectionId)) {
             return 'section_not_found';
@@ -144,6 +158,7 @@ final class Boards
             WHERE EXISTS (
                 SELECT 1 FROM visible_placements source
                 WHERE source.task_id = editable_task.id AND source.project_id = :source_project_id
+                    AND source.project_archived_at IS NULL
             )
             SQL;
         $select = 'SELECT target.id, editable_task.id, :section_id, ('.self::NEXT_POSITION.')'.<<<SQL
@@ -177,7 +192,9 @@ final class Boards
     public function moveTask(int $projectId, int $taskId, int $sectionId, ?int $beforeTaskId, int $authorId): array|string
     {
         return $this->connection->transactional(function () use ($projectId, $taskId, $sectionId, $beforeTaskId, $authorId): array|string {
-            $this->lockBoard($projectId);
+            if (!$this->lockBoard($projectId)) {
+                return 'task_not_found';
+            }
             $task = $this->findTask($projectId, $taskId);
             if (null === $task) {
                 return 'task_not_found';
@@ -226,7 +243,9 @@ final class Boards
             if (null === $this->lockTask($projectId, $taskId)) {
                 return 'task_not_found';
             }
-            $this->lockBoard($projectId);
+            if (!$this->lockBoard($projectId)) {
+                return 'task_not_found';
+            }
             // A concurrent move can change the placement while the board lock is pending.
             $task = $this->findTask($projectId, $taskId);
             $access = TaskVisibility::placementAccess($this->connection, $taskId, $authorId);
@@ -257,7 +276,7 @@ final class Boards
     {
         return $this->connection->transactional(function () use ($projectId, $taskId, $name, $description, $authorId): ?array {
             $task = $this->lockTask($projectId, $taskId);
-            if (null === $task) {
+            if (null === $task || !$this->lockBoard($projectId)) {
                 return null;
             }
             return $this->saveTask($task, $name, $description, $authorId);
@@ -294,10 +313,10 @@ final class Boards
         return $this->findTask($projectId, $taskId);
     }
 
-    private function lockBoard(int $projectId): void
+    private function lockBoard(int $projectId): bool
     {
         // Serialize placement writes on a board. Cross-board operations take an existing task lock first.
-        $this->connection->fetchOne('SELECT id FROM project WHERE id = ?'.Sql::writeLock($this->connection), [$projectId]);
+        return ProjectWriteLock::active($this->connection, $projectId, exclusive: true);
     }
 
     private function sectionExists(int $projectId, int $sectionId): bool

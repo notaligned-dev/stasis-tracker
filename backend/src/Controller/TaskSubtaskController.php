@@ -62,9 +62,9 @@ final class TaskSubtaskController
         }
         $description = $payload['description'] ?? null;
 
-        return $creating
+        return $this->writes->inTaskContext($user, $request, fn () => $creating
             ? $this->respond($this->subtasks->create($id, $user->getId(), $name, $description ?? ''), 201)
-            : $this->respond($this->subtasks->edit($id, $user->getId(), $name, $description));
+            : $this->respond($this->subtasks->edit($id, $user->getId(), $name, $description)));
     }
 
     #[Route('/subtasks/{childId}', methods: ['PUT', 'DELETE'])]
@@ -79,14 +79,16 @@ final class TaskSubtaskController
             return $this->respond('task_not_found');
         }
         if ($request->isMethod('PUT')) {
-            return $this->respond($this->subtasks->link($parent, $child, $user->getId()));
+            return $this->writes->inTaskContext($user, $request,
+                fn () => $this->respond($this->subtasks->link($parent, $child, $user->getId())));
         }
         $target = $this->target($request, optional: true);
         if (null === $target) {
             return $this->respond('invalid_subtask');
         }
 
-        return $this->respond($this->subtasks->detach($parent, $child, $user->getId(), ...$target));
+        return $this->writes->inTaskContext($user, $request,
+            fn () => $this->respond($this->subtasks->detach($parent, $child, $user->getId(), ...$target)));
     }
 
     #[Route('/placements', methods: ['POST'])]
@@ -101,7 +103,8 @@ final class TaskSubtaskController
             return $this->respond(null === $id ? 'task_not_found' : 'invalid_subtask');
         }
 
-        return $this->respond($this->subtasks->place($id, $user->getId(), ...$target));
+        return $this->writes->inTaskContext($user, $request,
+            fn () => $this->respond($this->subtasks->place($id, $user->getId(), ...$target)));
     }
 
     private function target(Request $request, bool $optional = false): ?array

@@ -61,7 +61,8 @@ final class TaskRelationController
             return $this->respond('invalid_relation');
         }
 
-        return $this->respond($this->relations->add($id, $target, $relationType, $user->getId()), 201);
+        return $this->writes->inTaskContext($user, $request,
+            fn () => $this->respond($this->relations->add($id, $target, $relationType, $user->getId()), 201));
     }
 
     #[Route('/{relationId}', methods: ['DELETE'])]
@@ -76,7 +77,8 @@ final class TaskRelationController
             return $this->respond('task_not_found');
         }
 
-        return $this->respond($this->relations->remove($id, $relationId, $user->getId()));
+        return $this->writes->inTaskContext($user, $request,
+            fn () => $this->respond($this->relations->remove($id, $relationId, $user->getId())));
     }
 
     private function taskId(string $value): ?int

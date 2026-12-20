@@ -16,7 +16,8 @@ final class TaskArchiveStore
     public function list(int $projectId, int $accountId): ?array
     {
         $rows = $this->connection->fetchAllAssociative(TaskVisibility::PROJECTS.<<<'SQL'
-            SELECT visible_projects.name AS project_name, visible_projects.code, archived.*
+            SELECT visible_projects.name AS project_name, visible_projects.code,
+                   visible_projects.archived_at AS project_archived_at, archived.*
             FROM visible_projects
             LEFT JOIN LATERAL (
                 SELECT task.id, task.name, task.archived_at, section.name AS section_name
@@ -42,7 +43,8 @@ final class TaskArchiveStore
             }
         }
 
-        return ['projectName' => $rows[0]['project_name'], 'tasks' => $tasks];
+        return ['projectName' => $rows[0]['project_name'], 'tasks' => $tasks]
+            + (null === $rows[0]['project_archived_at'] ? [] : ['projectArchived' => true]);
     }
 
     public function lockArchiveState(int $taskId, int $accountId): string|null|false

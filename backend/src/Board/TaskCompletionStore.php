@@ -35,6 +35,15 @@ final class TaskCompletionStore
                 SELECT code FROM visible_placements
                 WHERE task_id = visible.task_id AND code IS NOT NULL ORDER BY project_id LIMIT 1
             ) placement ON TRUE
+            WHERE EXISTS (
+                SELECT 1 FROM task_placement effective
+                JOIN project active ON active.id = effective.project_id AND active.archived_at IS NULL
+                WHERE effective.task_id = COALESCE(
+                    (SELECT link.parent_id FROM task_subtask link WHERE link.child_id = task.id
+                        AND NOT EXISTS (SELECT 1 FROM task_placement own WHERE own.task_id = task.id)),
+                    task.id
+                )
+            )
             ORDER BY visible.task_id
             SQL, ['task' => $id, 'owner_id' => $account, 'member_id' => $account]);
         if ([] === $rows) {

@@ -7,6 +7,7 @@ use App\Board\TaskHistory;
 use App\Board\TaskSubtaskStore;
 use App\Database\Sql;
 use App\Entity\User;
+use App\Project\Projects;
 use Doctrine\DBAL\Connection;
 use Doctrine\DBAL\DriverManager;
 use Doctrine\DBAL\Exception\DriverException;
@@ -57,6 +58,220 @@ final class ProjectTest extends WebTestCase
         parent::tearDown();
     }
 
+
+    public function testProjectArchiveKeepsPlacementsAndRequiresActiveAccessForWrites(): void
+    {
+        $owner = ['HTTP_AUTHORIZATION' => 'Bearer '.$this->createAccount()[2]];
+        [, $login, $token] = $this->createAccount();
+        $member = ['HTTP_AUTHORIZATION' => 'Bearer '.$token];
+        [, $outsiderLogin, $outsiderToken] = $this->createAccount();
+        $outsider = ['HTTP_AUTHORIZATION' => 'Bearer '.$outsiderToken];
+        $archived = $this->createProjectForBoard($owner);
+        $active = $this->createProjectForBoard($owner);
+        $archivedId = (int) basename($archived);
+        $activeId = (int) basename($active);
+        $group = $this->request('POST', '/api/project-sections', 201, ['name' => 'Рабочие проекты'], $owner)['id'];
+        $this->request('PATCH', $archived, 200, ['code' => 'PA', 'projectSectionId' => $group], $owner);
+        $this->request('POST', $archived.'/members', 200, ['login' => $login], $owner);
+        $archivedColumn = $this->request('GET', $archived.'/board', 200, headers: $owner)['sections'][0]['id'];
+        $activeColumn = $this->request('GET', $active.'/board', 200, headers: $owner)['sections'][0]['id'];
+        $shared = $this->createBoardTask($archived, $archivedColumn, 'Общая карточка', $owner);
+        $local = $this->createBoardTask($archived, $archivedColumn, 'Только здесь', $owner);
+        $retired = $this->createBoardTask($archived, $archivedColumn, 'Старая общая карточка', $owner);
+        $dependent = $this->createBoardTask($active, $activeColumn, 'Продолжение', $owner);
+        foreach ([$shared, $retired] as $placed) {
+            $this->request('POST', "$archived/tasks/$placed/placements", 201, [
+                'targetProjectId' => $activeId, 'sectionId' => $activeColumn,
+            ], $owner);
+        }
+        $this->request('POST', "/api/tasks/$retired/archive", 200, headers: $owner);
+        $confirmation = $this->request('GET', "/api/tasks/$retired", 200, headers: $owner)['deleteConfirmation'];
+        $child = $this->request('POST', "/api/tasks/$local/subtasks", 201, ['name' => 'Внутренняя'], $owner)['id'];
+        $this->taskIds[] = $child;
+        $this->request('POST', "/api/tasks/$dependent/relations", 201, ['taskId' => $local, 'type' => 'waits_for'], $owner);
+        $this->request('POST', "/api/tasks/$local/comments", 201, ['text' => 'Сохранённый комментарий'], $owner);
+        $field = $this->request('POST', "$archived/task-fields", 201, ['name' => 'Оценка', 'type' => 'text'], $owner)['key'];
+        $this->request('PATCH', "/api/tasks/$local/fields/$field", 200, ['value' => 'Сохранено'], $owner);
+        $view = $this->request('POST', "$archived/views", 201, [
+            'name' => 'Список задач', 'shared' => true,
+            'config' => ['layout' => 'list', 'query' => '', 'sort' => 'id-asc', 'filters' => [], 'fieldKeys' => null],
+        ], $owner)['id'];
+        self::assertArrayHasKey('archivedAt', $this->request('POST', "$archived/archive", 200, headers: $owner));
+        $this->request('POST', "$archived/archive", 404, headers: $member);
+        self::assertSame([$activeId], array_column($this->request('GET', self::COLLECTION, 200, headers: $owner), 'id'));
+        self::assertSame([$archivedId], array_column($this->request('GET', self::COLLECTION.'/archive', 200, headers: $member), 'id'));
+        self::assertSame([], $this->request('GET', self::COLLECTION.'/archive', 200, headers: $outsider));
+        $this->request('GET', "$archived/board", 404, headers: $outsider);
+        $this->request('GET', "/api/tasks/PA-$local", 200, headers: $member);
+        $this->request('GET', "/api/tasks/$child/history", 200, headers: $member);
+        $this->request('PATCH', $archived, 404, ['name' => 'Устаревшая форма'], $owner);
+        $this->request('PATCH', "$archived/tasks/$shared", 404, ['name' => 'Устаревшая вкладка'], $owner);
+        $this->request('POST', "$archived/tasks", 404, ['sectionId' => $archivedColumn, 'name' => 'Лишняя задача'], $owner);
+        $this->request('POST', "$archived/sections", 404, ['name' => 'Лишняя колонка'], $owner);
+        $this->request('POST', "$archived/task-fields", 404, ['name' => 'Лишнее поле', 'type' => 'text'], $owner);
+        $this->request('PATCH', "$archived/views/$view", 404, ['shared' => false], $owner);
+        $this->request('PATCH', "$archived/board/fields/list", 404, ['keys' => []], $owner);
+        $this->request('DELETE', "$archived/tasks/$shared/placement", 404, headers: $owner);
+        $this->request('PATCH', "/api/tasks/$local/fields/$field", 404, ['value' => 'Перезапись'], $owner);
+        $this->request('POST', "/api/tasks/$shared/comments", 404, ['text' => 'Архивный контекст'],
+            $owner + ['HTTP_X_STASIS_PROJECT_ID' => (string) $archivedId]);
+        $this->request('POST', "/api/tasks/$shared/comments", 201, ['text' => 'Активный контекст'], $owner);
+        $this->request('POST', "/api/tasks/$shared/archive", 409, headers: $owner);
+        $this->request('DELETE', "/api/tasks/$retired", 409, ['confirmation' => $confirmation], $owner);
+        self::assertArrayNotHasKey('deleteConfirmation', $this->request('GET', "/api/tasks/$retired", 200, headers: $owner));
+        $this->request('POST', "/api/tasks/$local/subtasks", 404, ['name' => 'Архивный контекст'], $owner);
+        $this->request('POST', "$active/tasks/$dependent/placements", 404, [
+            'targetProjectId' => $archivedId, 'sectionId' => $archivedColumn,
+        ], $owner);
+        $this->request('POST', "/api/tasks/$shared/comments", 404, ['text' => 'Недоступная запись'], $member);
+        $this->request('PATCH', "/api/tasks/$child", 404, ['name' => 'Недоступная запись'], $owner);
+        $this->request('PUT', "/api/tasks/$local/completion", 404, ['completed' => true], $owner);
+        $sharedBlocker = $this->request('POST', "/api/tasks/$dependent/relations", 201, ['taskId' => $shared, 'type' => 'waits_for'], $owner);
+        self::assertSame([$shared], array_column(
+            $this->request('PUT', "/api/tasks/$dependent/completion", 409, ['completed' => true], $owner)['blockers'],
+            'id',
+        ));
+        $review = $this->createProjectForBoard($owner);
+        $this->request('POST', "$review/members", 200, ['login' => $outsiderLogin], $owner);
+        $reviewColumn = $this->request('GET', "$review/board", 200, headers: $owner)['sections'][0]['id'];
+        $this->request('POST', "$active/tasks/$dependent/placements", 201, [
+            'targetProjectId' => (int) basename($review), 'sectionId' => $reviewColumn,
+        ], $owner);
+        $this->request('GET', "/api/tasks/$shared", 404, headers: $outsider);
+        self::assertSame(['error' => 'completion_blocked', 'blockers' => []],
+            $this->request('PUT', "/api/tasks/$dependent/completion", 409, ['completed' => true], $outsider));
+        $this->request('DELETE', "/api/tasks/$dependent/relations/".$sharedBlocker['id'], 200, headers: $owner);
+        $this->request('PUT', "/api/tasks/$dependent/completion", 200, ['completed' => true], $owner);
+        $this->request('PATCH', "$active/tasks/$shared", 200, ['name' => 'Обновлена на активной доске'], $owner);
+        self::assertSame('Обновлена на активной доске', $this->request('GET', "$archived/tasks/$shared", 200, headers: $member)['name']);
+        self::assertSame(['Сохранённый комментарий'], array_column($this->request('GET', "/api/tasks/$local/comments", 200, headers: $member), 'text'));
+        self::assertSame('Сохранено', array_column($this->request('GET', "/api/tasks/$local/fields", 200, headers: $member), 'value', 'key')[$field]);
+        self::assertSame($view, $this->request('GET', "$archived/board?savedViewId=$view", 200, headers: $member)['savedView']['id']);
+        $this->request('DELETE', "$active/tasks/$shared/placement", 200, headers: $owner);
+        $remaining = $this->request('GET', "/api/tasks/$shared", 200, headers: $owner)['placements'];
+        self::assertSame([$archivedId], array_column($remaining, 'projectId'));
+        self::assertTrue($remaining[0]['projectArchived']);
+        $this->request('DELETE', "$archived/archive", 404, headers: $member);
+        self::assertSame($group, $this->request('DELETE', "$archived/archive", 200, headers: $owner)['projectSectionId']);
+        $this->request('POST', "$archived/archive", 200, headers: $owner);
+        $this->request('DELETE', '/api/project-sections/'.$group, 200, headers: $owner);
+        self::assertArrayNotHasKey('projectSectionId', $this->request('DELETE', "$archived/archive", 200, headers: $owner));
+        self::assertTrue($this->request('GET', "/api/tasks/$dependent", 200, headers: $owner)['completed']);
+        self::assertSame([$shared, $local], array_column($this->request('GET', "$archived/board", 200, headers: $owner)['sections'][0]['tasks'], 'id'));
+    }
+
+    public static function projectArchiveConcurrentWrites(): iterable
+    {
+        yield 'global task edit' => ['edit'];
+        yield 'internal subtask edit' => ['subtask'];
+        yield 'comment from one of two boards' => ['comment'];
+        yield 'completion from one of two boards' => ['completion'];
+    }
+
+    #[DataProvider('projectArchiveConcurrentWrites')]
+    public function testProjectArchiveSerializesGlobalTaskWrites(string $operation): void
+    {
+        [$ownerId, , $token] = $this->createAccount();
+        $headers = ['HTTP_AUTHORIZATION' => 'Bearer '.$token];
+        $project = $this->createProjectForBoard($headers);
+        $projectId = (int) basename($project);
+        $column = $this->request('GET', "$project/board", 200, headers: $headers)['sections'][0]['id'];
+        $task = $this->createBoardTask($project, $column, 'Исходная карточка', $headers);
+        if ('subtask' === $operation) {
+            $task = $this->request('POST', "/api/tasks/$task/subtasks", 201, ['name' => 'Исходная карточка'], $headers)['id'];
+            $this->taskIds[] = $task;
+        }
+        $path = "/api/tasks/$task";
+        $method = 'PATCH';
+        $payload = ['name' => 'Изменение после архива'];
+        $writeHeaders = $headers;
+        $contextual = in_array($operation, ['comment', 'completion'], true);
+        if ($contextual) {
+            $active = $this->createProjectForBoard($headers);
+            $destination = $this->request('GET', "$active/board", 200, headers: $headers)['sections'][0]['id'];
+            $this->request('POST', "$project/tasks/$task/placements", 201, [
+                'targetProjectId' => (int) basename($active), 'sectionId' => $destination,
+            ], $headers);
+            [$suffix, $method, $payload] = 'comment' === $operation
+                ? ['/comments', 'POST', ['text' => 'Изменение после архива']]
+                : ['/completion', 'PUT', ['completed' => true]];
+            $path .= $suffix;
+            $writeHeaders['HTTP_X_STASIS_PROJECT_ID'] = (string) $projectId;
+        }
+        $workerCode = <<<'PHP'
+            require 'tests/bootstrap.php';
+            [$method, $path, $payload, $headers] = json_decode(stream_get_contents(STDIN), true, flags: JSON_THROW_ON_ERROR);
+            $kernel = new App\Kernel('test', false);
+            $kernel->boot();
+            $container = $kernel->getContainer()->get('test.service_container');
+            $db = $container->get(Doctrine\DBAL\Connection::class);
+            App\Tests\TestDatabase::setWorkerTimeout($db);
+            echo App\Tests\TestDatabase::connectionId($db), PHP_EOL;
+            $browser = new Symfony\Bundle\FrameworkBundle\KernelBrowser($kernel);
+            $browser->request($method, $path, server: $headers + ['CONTENT_TYPE' => 'application/json'],
+                content: json_encode($payload, JSON_THROW_ON_ERROR));
+            $response = $browser->getResponse();
+            echo json_encode([$response->getStatusCode(), json_decode($response->getContent(), true)], JSON_THROW_ON_ERROR);
+            PHP;
+
+        $container = self::getContainer();
+        $archiveDb = $container->get(Connection::class);
+        $observer = DriverManager::getConnection($archiveDb->getParams());
+        $owner = $container->get(EntityManagerInterface::class)->find(User::class, $ownerId);
+        $archivePid = TestDatabase::connectionId($archiveDb);
+        $worker = null;
+        $archiveDb->beginTransaction();
+        try {
+            $container->get(Projects::class)->setArchived($owner, $projectId, true);
+            $worker = proc_open([PHP_BINARY, '-r', $workerCode], [
+                0 => ['pipe', 'r'], 1 => ['pipe', 'w'], 2 => ['pipe', 'w'],
+            ], $pipes, dirname(__DIR__));
+            self::assertIsResource($worker);
+            fwrite($pipes[0], json_encode([$method, $path, $payload, $writeHeaders], JSON_THROW_ON_ERROR));
+            fclose($pipes[0]);
+            stream_set_timeout($pipes[1], 12);
+            $workerPid = trim((string) fgets($pipes[1]));
+            self::assertTrue(ctype_digit($workerPid), 'Unexpected worker output: '.$workerPid);
+            $deadline = microtime(true) + 5;
+            do {
+                $blocked = TestDatabase::blocks($observer, $archivePid, (int) $workerPid);
+                if (!$blocked) {
+                    usleep(20_000);
+                }
+            } while (!$blocked && !feof($pipes[1]) && microtime(true) < $deadline);
+            $archiveDb->commit();
+
+            $response = stream_get_contents($pipes[1]);
+            fclose($pipes[1]);
+            $errors = stream_get_contents($pipes[2]);
+            fclose($pipes[2]);
+            $status = proc_close($worker);
+            $worker = null;
+            self::assertSame(0, $status, $errors);
+            self::assertSame([404, ['error' => $contextual ? 'project_not_found' : 'task_not_found']],
+                json_decode($response, true, flags: JSON_THROW_ON_ERROR));
+            self::assertTrue($blocked, 'The write must wait for the archive transaction on a different connection.');
+            $details = $this->request('GET', "/api/tasks/$task", 200, headers: $headers);
+            self::assertSame('Исходная карточка', $details['name']);
+            self::assertFalse($details['completed'] ?? false);
+            self::assertNotContains('updated', array_column($this->taskHistory($task), 'operation'));
+            self::assertSame([], $this->request('GET', "/api/tasks/$task/comments", 200, headers: $headers));
+            if ($contextual) {
+                $this->request($method, $path, 'comment' === $operation ? 201 : 200, $payload, $headers);
+            }
+        } finally {
+            if ($archiveDb->isTransactionActive()) {
+                $archiveDb->rollBack();
+            }
+            if (is_resource($worker)) {
+                proc_terminate($worker);
+                fclose($pipes[1]);
+                fclose($pipes[2]);
+                proc_close($worker);
+            }
+            $observer->close();
+        }
+    }
 
     public function testCompletionChecksDependenciesWithoutExposingHiddenTasks(): void
     {

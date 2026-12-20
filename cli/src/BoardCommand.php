@@ -170,6 +170,9 @@ final class BoardCommand extends ApiCommand
         if (isset($data['archivedAt'])) {
             $lines[] = 'В архиве с '.$data['archivedAt'];
         }
+        if ($data['readOnly'] ?? false) {
+            $lines[] = 'Проект в архиве. Доступно только чтение.';
+        }
         if (isset($data['sectionId'])) {
             $lines[] = 'Колонка (ID '.$data['sectionId'].')';
         }
@@ -179,8 +182,10 @@ final class BoardCommand extends ApiCommand
         if (isset($data['placements'])) {
             $lines[] = 'Размещения';
             foreach ($data['placements'] as $placement) {
-                $lines[] = sprintf('  %s (ID %d) / %s (ID %d, позиция %d)%s', $placement['projectName'], $placement['projectId'],
-                    $placement['sectionName'], $placement['sectionId'], $placement['position'], isset($placement['key']) ? ' · '.$placement['key'] : '');
+                $lines[] = sprintf('  %s (ID %d) / %s (ID %d, позиция %d)%s%s', $placement['projectName'], $placement['projectId'],
+                    $placement['sectionName'], $placement['sectionId'], $placement['position'],
+                    isset($placement['key']) ? ' · '.$placement['key'] : '',
+                    !empty($placement['projectArchived']) ? ' · Проект в архиве' : '');
             }
         }
 
@@ -229,6 +234,7 @@ final class BoardCommand extends ApiCommand
         return $identity + ['description' => $data->description, 'placements' => $placements]
             + (!empty($data->completed) ? ['completed' => true] : [])
             + (is_string($data->archivedAt ?? null) ? ['archivedAt' => $data->archivedAt] : [])
+            + (true === ($data->readOnly ?? null) ? ['readOnly' => true] : [])
             + (isset($data->parent) ? ['parent' => $this->relatedTask($data->parent)] : [])
             + (isset($data->subtasks) ? ['subtasks' => array_map($this->relatedTask(...), $data->subtasks)] : []);
     }
@@ -237,6 +243,7 @@ final class BoardCommand extends ApiCommand
     {
         return $this->section($item) + ['placements' => array_map(static fn (object $p): array => (array) $p, $item->placements)]
             + (!empty($item->completed) ? ['completed' => true] : [])
+            + (true === ($item->readOnly ?? null) ? ['readOnly' => true] : [])
             + (isset($item->archivedAt) ? ['archivedAt' => $item->archivedAt] : []);
     }
 
@@ -379,6 +386,9 @@ final class BoardCommand extends ApiCommand
         $placement['position'] = $data->position;
         if (isset($data->key)) {
             $placement['key'] = $data->key;
+        }
+        if (true === ($data->projectArchived ?? null)) {
+            $placement['projectArchived'] = true;
         }
 
         return $placement;

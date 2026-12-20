@@ -7,7 +7,7 @@ import TaskSubtaskDialog from './TaskSubtaskDialog.vue'
 import TaskRelationsSection from './TaskRelationsSection.vue'
 import type { TaskDetails, TaskReference } from './projectApi'
 
-const props = defineProps<{ task: TaskDetails; accountId: number; projectId?: string; inPanel?: boolean; focusRelation?: string; completion?: TaskCompletionWrites }>()
+const props = defineProps<{ task: TaskDetails; accountId: number; projectId?: string; inPanel?: boolean; focusRelation?: string; completion?: TaskCompletionWrites; readOnly?: boolean }>()
 const emit = defineEmits<{ navigate: [id: number, returnFocus?: number | string]; changed: []; unauthenticated: []; 'session-changed': [] }>()
 const titleId = useId()
 const menu = ref<HTMLDetailsElement>()
@@ -17,6 +17,7 @@ const children = computed(() => props.task.subtasks ?? [])
 const isCompleted = (task: TaskReference) => props.completion?.isCompleted(task) ?? !!task.completed
 const completed = computed(() => children.value.filter(isCompleted).length)
 const showPlacement = computed(() => !props.inPanel || !!props.task.parent || !props.task.placements.length)
+const viewOnly = computed(() => !!(props.readOnly || props.task.readOnly || props.task.archivedAt))
 
 function placement(task: TaskReference) {
   return task.placements.find(p => String(p.projectId) === props.projectId) ?? task.placements[0]
@@ -63,13 +64,13 @@ async function close(changed = false) {
     <ul v-if="task.placements.length" class="placement-grid">
       <li v-for="item in task.placements" :key="item.projectId">
         <a :href="'/projects/' + item.projectId + '/board'">{{ item.projectName }}</a>
-        <small>{{ item.key ? item.key + ' · ' : '' }}{{ item.sectionName }}</small>
+        <small>{{ item.key ? item.key + ' · ' : '' }}{{ item.sectionName }}{{ item.projectArchived ? ' · Проект в архиве' : '' }}</small>
       </li>
     </ul>
     <p v-else class="relationship-meta">Только у родителя.</p>
-    <button v-if="!task.placements.length && !task.archivedAt && task.parent" class="button" type="button"
+    <button v-if="!task.placements.length && !viewOnly && task.parent" class="button" type="button"
       @click="start('place', task, task.parent.id, $event)">Добавить на доску</button>
-    <button v-if="task.parent && !task.parent.archivedAt && !task.archivedAt" class="button secondary-action" type="button"
+    <button v-if="task.parent && !task.parent.archivedAt && !task.parent.readOnly && !viewOnly" class="button secondary-action" type="button"
       @click="start('detach', task, task.parent.id, $event)">Отсоединить…</button>
   </section>
   <section v-if="!task.parent && (!task.archivedAt || children.length)" class="relationships" :aria-labelledby="titleId">
@@ -77,7 +78,7 @@ async function close(changed = false) {
       <div class="subtasks-heading"><h3 :id="titleId">Подзадачи</h3>
         <small v-if="children.length" class="relationship-meta">{{ completed }} из {{ children.length }} {{ completed === 1 ? 'выполнена' : 'выполнены' }}</small>
       </div>
-      <details v-if="!task.archivedAt" ref="menu" class="options" @keydown.esc="escapeMenu">
+      <details v-if="!viewOnly" ref="menu" class="options" @keydown.esc="escapeMenu">
         <summary class="button" aria-label="Добавить подзадачу">+ Добавить</summary>
         <div class="options-items">
           <button type="button" @click="start('create', task, task.id, $event)">Создать подзадачу…</button>
@@ -88,7 +89,7 @@ async function close(changed = false) {
     <p v-if="!children.length" class="relationship-meta">Подзадач пока нет.</p>
     <ul v-else class="subtasks">
       <li v-for="child in children" :key="child.id" :class="{ 'completed-child': isCompleted(child) }">
-        <TaskCompletionButton v-if="completion && !task.archivedAt && !child.archivedAt" :task="child" :completion="completion" source="subtask" short />
+        <TaskCompletionButton v-if="completion && !viewOnly && !child.archivedAt && !child.readOnly" :task="child" :completion="completion" source="subtask" short />
         <span v-else-if="isCompleted(child)" class="child-completed-status" title="Выполнена" aria-label="Выполнена">✓</span>
         <a :id="'subtask-' + child.id" :href="'/tasks/' + child.id" class="subtask-link" @click="navigate($event, child)">
           <strong>{{ child.name }}</strong>
@@ -97,7 +98,7 @@ async function close(changed = false) {
             <template v-else-if="!child.placements.length"> · Только у родителя</template>
           </small>
         </a>
-        <details v-if="!task.archivedAt && !child.archivedAt" class="options" @keydown.esc="escapeMenu">
+        <details v-if="!viewOnly && !child.archivedAt && !child.readOnly" class="options" @keydown.esc="escapeMenu">
           <summary class="icon-button" :aria-label="'Действия подзадачи «' + child.name + '»'">⋯</summary>
           <div class="options-items">
             <button v-if="!child.placements.length" type="button" @click="start('place', child, task.id, $event)">Добавить на доску…</button>
@@ -109,7 +110,7 @@ async function close(changed = false) {
     </ul>
   </section>
   <TaskRelationsSection :key="task.id + ':' + accountId" :task="task" :account-id="accountId" :project-id="projectId"
-    :in-panel="inPanel" :focus-relation="focusRelation" :completion="completion" @navigate="(id, focus) => emit('navigate', id, focus)"
+    :in-panel="inPanel" :focus-relation="focusRelation" :completion="completion" :read-only="viewOnly" @navigate="(id, focus) => emit('navigate', id, focus)"
     @changed="emit('changed')" @unauthenticated="emit('unauthenticated')" @session-changed="emit('session-changed')" />
   <TaskSubtaskDialog v-if="dialog" :action="dialog.kind" :task="dialog.task" :parent-id="dialog.parentId" :account-id="accountId"
     @cancel="close()" @saved="close(true)" @unauthenticated="emit('unauthenticated')" @session-changed="emit('session-changed')" />

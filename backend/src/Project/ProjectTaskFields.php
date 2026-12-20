@@ -39,7 +39,7 @@ final class ProjectTaskFields
         return array_map(static fn (array $row): array => ['id' => (string) $row['id'], 'label' => $row['login']], $rows);
     }
 
-    public function create(int $projectId, mixed $name, mixed $type, mixed $options = null): array
+    public function create(int $projectId, mixed $name, mixed $type, mixed $options = null): ?array
     {
         if (!in_array($type, TaskFieldValue::TYPES, true) || ('choice' !== $type && null !== $options)) {
             throw new \InvalidArgumentException('invalid_task_field');
@@ -47,12 +47,17 @@ final class ProjectTaskFields
         $options = 'choice' === $type ? self::options($options, []) : [];
 
         $field = ['name' => self::name($name), 'type' => $type, 'options' => json_encode($options, JSON_THROW_ON_ERROR)];
-        $id = Sql::insertId($this->connection,
-            'INSERT INTO project_task_field (project_id, name, type, options) VALUES (?, ?, ?, ?)',
-            [$projectId, $field['name'], $field['type'], $field['options']],
-        );
+        return $this->connection->transactional(function () use ($projectId, $field): ?array {
+            if (!ProjectWriteLock::active($this->connection, $projectId)) {
+                return null;
+            }
+            $id = Sql::insertId($this->connection,
+                'INSERT INTO project_task_field (project_id, name, type, options) VALUES (?, ?, ?, ?)',
+                [$projectId, $field['name'], $field['type'], $field['options']],
+            );
 
-        return self::definition($field + ['id' => $id]);
+            return self::definition($field + ['id' => $id]);
+        });
     }
 
     public function rename(int $projectId, string $key, mixed $name, mixed $options = null): ?array
@@ -64,6 +69,9 @@ final class ProjectTaskFields
         $name = self::name($name);
 
         return $this->connection->transactional(function () use ($projectId, $id, $name, $options): ?array {
+            if (!ProjectWriteLock::active($this->connection, $projectId)) {
+                return null;
+            }
             $stored = $this->connection->fetchAssociative(
                 'SELECT id, type, options FROM project_task_field WHERE project_id = ? AND id = ?'.Sql::writeLock($this->connection),
                 [$projectId, $id],

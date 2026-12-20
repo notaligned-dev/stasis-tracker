@@ -3,6 +3,7 @@
 namespace App\Project;
 
 use App\Board\Boards;
+use App\Board\TaskSubtaskStore;
 use App\Database\Sql;
 use App\Entity\Project;
 use App\Entity\ProjectSection;
@@ -14,14 +15,20 @@ use Doctrine\ORM\QueryBuilder;
 
 final class Projects
 {
-    public function __construct(private EntityManagerInterface $manager, private Boards $boards)
+    public function __construct(
+        private EntityManagerInterface $manager,
+        private Boards $boards,
+        private TaskSubtaskStore $subtasks,
+    )
     {
     }
 
     /** @return list<Project> */
-    public function listFor(User $user): array
+    public function listFor(User $user, bool $archived = false): array
     {
-        return $this->visibleTo($user)->orderBy('project.id', 'ASC')->getQuery()->getResult();
+        return $this->visibleTo($user)
+            ->andWhere($archived ? 'project.archivedAt IS NOT NULL' : 'project.archivedAt IS NULL')
+            ->orderBy('project.id', 'ASC')->getQuery()->getResult();
     }
 
     public function findVisibleTo(User $user, int $id): ?Project
@@ -32,15 +39,55 @@ final class Projects
             ->getQuery()->getOneOrNullResult();
     }
 
-    public function findOwnedBy(User $user, int $id): ?Project
+    public function findOwnedBy(User $user, int $id, bool $includeArchived = false): ?Project
     {
-        return $this->manager->getRepository(Project::class)->findOneBy(['id' => $id, 'owner' => $user]);
+        return $this->manager->getRepository(Project::class)->findOneBy(
+            ['id' => $id, 'owner' => $user] + ($includeArchived ? [] : ['archivedAt' => null]),
+        );
+    }
+
+    public function canWriteFrom(User $user, int $id): bool
+    {
+        return null !== $this->visibleTo($user)->select('project.id')
+            ->andWhere('project.id = :id AND project.archivedAt IS NULL')
+            ->setParameter('id', $id)->getQuery()->getOneOrNullResult();
+    }
+
+    public function writeInContext(User $user, int $projectId, callable $write): mixed
+    {
+        return $this->manager->getConnection()->transactional(function () use ($user, $projectId, $write): mixed {
+            // Project archive uses the same lock. Take it before the task and placement locks.
+            $this->subtasks->lockStructure();
+
+            return $this->canWriteFrom($user, $projectId) ? $write() : null;
+        });
+    }
+
+    public function setArchived(User $user, int $id, bool $archived): ?Project
+    {
+        return $this->manager->wrapInTransaction(function () use ($user, $id, $archived): ?Project {
+            $this->subtasks->lockStructure();
+            $project = $this->lockOwnedProject($user, $id);
+            $project?->setArchived($archived);
+
+            return $project;
+        });
+    }
+
+    private function lockOwnedProject(User $user, int $id): ?Project
+    {
+        return $this->manager->createQueryBuilder()
+            ->select('project')->from(Project::class, 'project')
+            ->where('project.id = :id AND project.owner = :user')
+            ->setParameter('id', $id)->setParameter('user', $user)
+            ->getQuery()->setLockMode(LockMode::PESSIMISTIC_WRITE)->getOneOrNullResult();
     }
 
     /** @return list<ProjectSection> */
     public function listSectionsFor(User $user): array
     {
-        $visibleProjects = $this->visibleTo($user)->select('IDENTITY(project.projectSection)');
+        $visibleProjects = $this->visibleTo($user)
+            ->andWhere('project.archivedAt IS NULL')->select('IDENTITY(project.projectSection)');
         $query = $this->manager->createQueryBuilder()
             ->select('section')
             ->from(ProjectSection::class, 'section')
@@ -105,21 +152,38 @@ final class Projects
         return $this->manager->getRepository(User::class)->findOneBy(['login' => $login]);
     }
 
-    public function addMember(Project $project, User $member): void
+    public function addMember(Project $project, User $member): bool
     {
         $db = $this->manager->getConnection();
-        $duplicate = Sql::isMysql($db)
-            ? ' ON DUPLICATE KEY UPDATE user_id = project_member.user_id'
-            : ' ON CONFLICT (project_id, user_id) DO NOTHING';
-        $db->executeStatement(
-            'INSERT INTO project_member (project_id, user_id) VALUES (?, ?)'.$duplicate,
-            [$project->getId(), $member->getId()],
-        );
+
+        return $db->transactional(function () use ($db, $project, $member): bool {
+            if (!ProjectWriteLock::active($db, $project->getId())) {
+                return false;
+            }
+            $duplicate = Sql::isMysql($db)
+                ? ' ON DUPLICATE KEY UPDATE user_id = project_member.user_id'
+                : ' ON CONFLICT (project_id, user_id) DO NOTHING';
+            $db->executeStatement(
+                'INSERT INTO project_member (project_id, user_id) VALUES (?, ?)'.$duplicate,
+                [$project->getId(), $member->getId()],
+            );
+
+            return true;
+        });
     }
 
-    public function removeMember(Project $project, int $userId): void
+    public function removeMember(Project $project, int $userId): bool
     {
-        $this->manager->getConnection()->delete('project_member', ['project_id' => $project->getId(), 'user_id' => $userId]);
+        $db = $this->manager->getConnection();
+
+        return $db->transactional(function () use ($db, $project, $userId): bool {
+            if (!ProjectWriteLock::active($db, $project->getId())) {
+                return false;
+            }
+            $db->delete('project_member', ['project_id' => $project->getId(), 'user_id' => $userId]);
+
+            return true;
+        });
     }
 
     public function create(User $owner, array $fields): Project
@@ -138,12 +202,13 @@ final class Projects
     public function update(User $user, int $id, array $fields): ?Project
     {
         return $this->manager->wrapInTransaction(function () use ($user, $id, $fields): ?Project {
-            $project = $this->findOwnedBy($user, $id);
-            if (null !== $project) {
-                $this->organize($project, $fields);
-                $project->updateDetails($fields['name'] ?? null, $fields['description'] ?? null);
-                $this->flushProject();
+            $project = $this->lockOwnedProject($user, $id);
+            if (null === $project || null !== $project->getArchivedAt()) {
+                return null;
             }
+            $this->organize($project, $fields);
+            $project->updateDetails($fields['name'] ?? null, $fields['description'] ?? null);
+            $this->flushProject();
 
             return $project;
         });

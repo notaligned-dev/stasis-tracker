@@ -6,7 +6,7 @@ import TaskRelationTarget from './TaskRelationTarget.vue'
 import { addTaskRelation, listTaskRelations, ProjectRequestError, removeTaskRelation, type TaskDetails, type TaskRelation, type TaskRelationType } from './projectApi'
 import { taskRelationLabels } from './taskRelationLabels'
 
-const props = defineProps<{ task: TaskDetails; accountId: number; projectId?: string; inPanel?: boolean; focusRelation?: string; completion?: TaskCompletionWrites }>()
+const props = defineProps<{ task: TaskDetails; accountId: number; projectId?: string; inPanel?: boolean; focusRelation?: string; completion?: TaskCompletionWrites; readOnly?: boolean }>()
 const emit = defineEmits<{ navigate: [id: number, returnFocus: string]; changed: []; unauthenticated: []; 'session-changed': [] }>()
 const isCompleted = (task: TaskRelation['task']) => props.completion?.isCompleted(task) ?? !!task.completed
 const titleId = useId()
@@ -174,7 +174,7 @@ onBeforeUnmount(() => {
             <path d="m4 8 2.5 2.5L12 5" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" />
           </svg>
         </span>
-        <details v-if="!task.archivedAt && !relation.task.archivedAt" class="relation-menu" @keydown.esc="escapeMenu">
+        <details v-if="!readOnly && !task.archivedAt && !relation.task.archivedAt && !relation.task.readOnly" class="relation-menu" @keydown.esc="escapeMenu">
           <summary class="icon-button" :aria-label="'Действия связи с задачей «' + relation.task.name + '»'">⋯</summary>
           <div class="relation-actions">
             <button type="button" :disabled="pending" @click="ask(relation, $event)">Снять связь…</button>
@@ -182,8 +182,8 @@ onBeforeUnmount(() => {
         </details>
       </li>
     </ul>
-    <p v-else-if="ready && task.archivedAt" class="relation-note">Связей пока нет.</p>
-    <TaskRelationInput v-if="ready && !task.archivedAt" ref="form" :key="formRevision" :task-id="task.id"
+    <p v-else-if="ready && (readOnly || task.archivedAt)" class="relation-note">Связей пока нет.</p>
+    <TaskRelationInput v-if="ready && !readOnly && !task.archivedAt" ref="form" :key="formRevision" :task-id="task.id"
       :project-id="projectId" :pending="pending" @save="save" @unavailable="unavailable"
       @unauthenticated="emit('unauthenticated')" />
     <p v-if="error" class="relation-error" role="alert">{{ error }}</p>

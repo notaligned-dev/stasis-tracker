@@ -14,6 +14,11 @@ expectJson(request(['projects:list'], $token, "GET $collection HTTP/1.1", '200 O
 expectJson(request(['projects:list'], $token, "GET $collection HTTP/1.1", '200 OK', "[$body]"), [$project]);
 expectJson(request(['projects:create', 'Проект', '--description=Описание'], $token, "POST $collection HTTP/1.1", '201 Created', $body, requestData: ['name' => 'Проект', 'description' => 'Описание']), $project);
 expectJson(request(['projects:show', '42'], $token, "GET $detail HTTP/1.1", '200 OK', $body), $project);
+$archived = $project + ['archivedAt' => '2026-12-20T08:30:00+00:00'];
+$archiveBody = json_encode($archived, JSON_THROW_ON_ERROR);
+expectJson(request(['projects:archived'], $token, "GET $collection/archive HTTP/1.1", '200 OK', "[$archiveBody]"), [$archived]);
+expectJson(request(['projects:archive', '42', '--yes'], $token, "POST $detail/archive HTTP/1.1", '200 OK', $archiveBody), $archived);
+expectJson(request(['projects:restore', '42', '--yes'], $token, "DELETE $detail/archive HTTP/1.1", '200 OK', $body), $project);
 
 $section = ['id' => 3, 'name' => 'Студия', 'ownerId' => 7];
 $sectionBody = json_encode($section, JSON_THROW_ON_ERROR);
@@ -83,5 +88,9 @@ $process = startCli(['projects:update', '42', '--json', '--no-interaction'], nul
 expectError(readResult($process, $pipes), '--name', $token);
 $process = startCli(['project-sections:delete', '3', '--json', '--no-interaction'], null, $token, $pipes);
 expectError(readResult($process, $pipes), '--yes', $token);
+foreach (['archive', 'restore'] as $action) {
+    $process = startCli(['projects:'.$action, '42', '--json', '--no-interaction'], null, $token, $pipes);
+    expectError(readResult($process, $pipes), '--yes', $token);
+}
 
 fwrite(STDOUT, 'project command checks passed.'.PHP_EOL);

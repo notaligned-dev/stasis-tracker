@@ -29,8 +29,10 @@ final class TaskArchive
         if (array_keys($visible) !== array_column($task['placements'], 'projectId')) {
             return 'task_action_unavailable';
         }
-        $action = $unplace ? TaskVisibility::removalAction($projectId, $access)
-            : ($visible === $access ? 'archive' : 'task_action_unavailable');
+        $active = TaskVisibility::placementAccess($this->connection, $taskId, $user->getId(), activeOnly: true);
+        $action = !($active[$projectId] ?? false) ? 'task_not_found'
+            : ($unplace ? TaskVisibility::removalAction($projectId, $access)
+                : ($active === $access && $visible === $access ? 'archive' : 'task_action_unavailable'));
 
         return match ($action) {
             'archive_required' => ['action' => 'archive-last', 'placements' => $task['placements']],
@@ -58,14 +60,13 @@ final class TaskArchive
             if ($access !== $visible || (null !== $expectedProjectIds && $expectedProjectIds !== array_keys($access))) {
                 return 'task_action_unavailable';
             }
+            $children = array_map('intval', array_column($this->subtasks->internalChildren($taskId), 'id'));
+            $this->subtasks->lockTasks($children);
+            $this->store->lockPlacementBoards($taskId);
+            if ($access !== TaskVisibility::placementAccess($this->connection, $taskId, $accountId, activeOnly: true)) {
+                return 'task_action_unavailable';
+            }
             if ($archived !== (null !== $previous)) {
-                $children = array_map('intval', array_column($this->subtasks->internalChildren($taskId), 'id'));
-                $this->subtasks->lockTasks($children);
-                $this->store->lockPlacementBoards($taskId);
-                // Membership can change while a concurrent board operation holds a lock.
-                if ($access !== TaskVisibility::placementAccess($this->connection, $taskId, $accountId)) {
-                    return 'task_action_unavailable';
-                }
                 foreach ([$taskId, ...$children] as $id) {
                     $this->store->setArchived($id, $archived);
                     $this->history->record($id, $accountId, $archived ? TaskHistoryOperation::Archived : TaskHistoryOperation::Restored,

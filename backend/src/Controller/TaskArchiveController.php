@@ -72,7 +72,8 @@ final class TaskArchiveController
             sort($expected, SORT_NUMERIC);
         }
 
-        return $this->result($this->archive->change($task, $user->getId(), $archived, $expected));
+        return $this->guard->inTaskContext($user, $request,
+            fn () => $this->result($this->archive->change($task, $user->getId(), $archived, $expected)));
     }
 
     #[Route('/api/tasks/{taskId}', methods: ['DELETE'])]
@@ -92,7 +93,8 @@ final class TaskArchiveController
             return $this->respond('invalid_task_action', 400);
         }
 
-        return $this->result($deletion->delete($id, $user, $confirmation));
+        return $this->guard->inTaskContext($user, $request,
+            fn () => $this->result($deletion->delete($id, $user, $confirmation)));
     }
 
     private function id(string $value): ?int

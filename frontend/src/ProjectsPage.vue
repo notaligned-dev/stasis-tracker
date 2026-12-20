@@ -1,18 +1,19 @@
 <script setup lang="ts">
-import { computed, nextTick, onMounted, ref, useTemplateRef } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, useTemplateRef } from 'vue'
 import ProjectMembers from './ProjectMembers.vue'
 import ProjectSectionActions from './ProjectSectionActions.vue'
 import ProjectTaskFields from './ProjectTaskFields.vue'
-import { announceProjectSectionsChange, groupProjects } from './projectGroups'
+import { announceProjectSectionsChange, groupProjects, projectSectionsChangeKey } from './projectGroups'
 import {
-  createProjectSection, getProject, getProjectMembers, listProjectSections, listProjects, ProjectRequestError, saveProject,
+  changeProjectArchive, createProjectSection, getProject, getProjectMembers, listProjectSections, listProjects, ProjectRequestError, saveProject,
   type Project, type ProjectChanges, type ProjectMember, type ProjectSection,
 } from './projectApi'
 
 const props = defineProps<{ userId: number }>()
 const emit = defineEmits<{ unauthenticated: []; 'session-changed': [] }>()
 const pathname = window.location.pathname
-const isDetail = pathname.startsWith('/projects/')
+const isArchive = /^\/projects\/archive\/?$/.test(pathname)
+const isDetail = !isArchive && pathname.startsWith('/projects/')
 const projectRoute = pathname.match(/^\/projects\/([1-9]\d*)(\/task-fields)?\/?$/)
 const projectId = projectRoute?.[1]
 const isFieldSettings = !!projectRoute?.[2]
@@ -36,6 +37,9 @@ const saved = ref(false)
 const creatingSection = ref(false)
 const sectionError = ref('')
 const sectionCreated = ref(false)
+const archiveDialog = useTemplateRef('archiveDialog')
+const archiving = ref(false)
+const archiveError = ref('')
 const nameLimit = 255
 const codeHint = 'До 8 латинских букв или цифр. Первый символ — буква.'
 const changes = computed<ProjectChanges>(() => {
@@ -51,7 +55,8 @@ const changes = computed<ProjectChanges>(() => {
 })
 const validCode = computed(() => !code.value.trim() || /^[A-Za-z][A-Za-z0-9]{0,7}$/.test(code.value.trim()))
 const nameLength = computed(() => Array.from(changes.value.name ?? '').length)
-const canEdit = computed(() => !isDetail || project.value?.ownerId === props.userId)
+const isOwner = computed(() => project.value?.ownerId === props.userId)
+const canEdit = computed(() => !isDetail || (isOwner.value && !project.value?.archivedAt))
 const canSave = computed(() => canEdit.value && !saving.value && validCode.value
   && Object.keys(changes.value).length > 0
   && (changes.value.name === undefined || (nameLength.value > 0 && nameLength.value <= nameLimit)))
@@ -82,6 +87,7 @@ async function load() {
   try {
     if (projectId !== undefined) {
       const details = await getProject(projectId)
+      unavailable.value = false
       if (isFieldSettings) {
         if (details.ownerId === props.userId) project.value = details
         else markUnavailable()
@@ -98,7 +104,9 @@ async function load() {
     } else if (isDetail) {
       markUnavailable()
     } else {
-      const [visibleProjects, visibleSections] = await Promise.all([listProjects(), listProjectSections()])
+      const [visibleProjects, visibleSections] = await Promise.all([
+        isArchive ? listProjects(true) : listProjects(), isArchive ? Promise.resolve([]) : listProjectSections(),
+      ])
       projects.value = visibleProjects
       sections.value = visibleSections
     }
@@ -112,6 +120,23 @@ async function load() {
     }
   } finally {
     loading.value = false
+  }
+}
+
+async function setArchive(archive: boolean) {
+  if (!projectId || !isOwner.value || archiving.value) return
+  archiving.value = true
+  archiveError.value = ''
+  try {
+    await changeProjectArchive(projectId, archive, props.userId)
+    announceProjectSectionsChange()
+    window.location.assign(archive ? '/projects/archive' : '/')
+  } catch (failure) {
+    if (failure instanceof ProjectRequestError && failure.code === 'session_changed') emit('session-changed')
+    else if (failure instanceof ProjectRequestError && failure.status === 401) emit('unauthenticated')
+    else archiveError.value = 'Не удалось изменить состояние проекта. Обновите страницу и попробуйте ещё раз.'
+  } finally {
+    archiving.value = false
   }
 }
 
@@ -148,7 +173,7 @@ async function save() {
     } else if (failure?.code === 'invalid_project_section') {
       saveError.value = 'Проверьте выбранный раздел проектов.'
     } else if (failure?.status === 404 && isDetail) {
-      markUnavailable()
+      await load()
     } else if (failure?.status === 400) {
       saveError.value = 'Проверьте название и описание проекта.'
     } else {
@@ -203,25 +228,38 @@ async function removeSection(id: number) {
   projectsTitle.value?.focus({ preventScroll: true })
 }
 
-onMounted(load)
+function refreshProjects(event: StorageEvent) {
+  if (event.key === projectSectionsChangeKey && !saving.value && !archiving.value) void load()
+}
+
+onMounted(() => {
+  void load()
+  window.addEventListener('storage', refreshProjects)
+})
+onBeforeUnmount(() => window.removeEventListener('storage', refreshProjects))
 </script>
 
 <template>
   <section class="projects">
-    <a v-if="isDetail" class="back-link" :href="isFieldSettings ? '/projects/' + projectId : '/'">
+    <a v-if="isDetail" class="back-link" :href="isFieldSettings ? '/projects/' + projectId : project?.archivedAt ? '/projects/archive' : '/'">
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true">
         <path d="m14 7-5 5 5 5" />
       </svg>
-      {{ isFieldSettings ? 'К проекту' : 'К списку проектов' }}
+      {{ isFieldSettings ? 'К проекту' : project?.archivedAt ? 'К архиву проектов' : 'К списку проектов' }}
     </a>
     <div v-if="!isDetail || project" class="projects-heading">
       <h2 class="page-title">{{ isDetail ? project?.name : 'Проекты' }}</h2>
+      <nav v-if="!isDetail" class="project-heading-actions" aria-label="Список проектов">
+        <a class="button" href="/" :aria-current="!isArchive ? 'page' : undefined">Активные</a>
+        <a class="button" href="/projects/archive" :aria-current="isArchive ? 'page' : undefined">Архив</a>
+      </nav>
       <div v-if="project && projectId && !isFieldSettings" class="project-heading-actions">
         <a class="button project-archive-link" :href="'/projects/' + projectId + '/archive'">Архив задач</a>
-        <a v-if="canEdit" class="button" :href="'/projects/' + projectId + '/task-fields'">Поля задач</a>
+        <a v-if="isOwner" class="button" :href="'/projects/' + projectId + '/task-fields'">Поля задач</a>
         <a class="button button-primary" :href="'/projects/' + projectId + '/board'">Открыть доску</a>
       </div>
     </div>
+    <p v-if="project?.archivedAt" class="message" role="status">Проект в архиве. Доступен только для чтения.</p>
 
     <p v-if="loading" role="status">Загрузка…</p>
     <p v-else-if="unavailable" class="message" role="alert">Проект недоступен.</p>
@@ -229,14 +267,14 @@ onMounted(load)
       <p class="message" role="alert">{{ loadError }}</p>
       <button class="button" type="button" @click="load">Повторить</button>
     </template>
-    <ProjectTaskFields v-else-if="isFieldSettings && projectId" :project-id="projectId" :account-id="userId"
+    <ProjectTaskFields v-else-if="isFieldSettings && projectId" :project-id="projectId" :account-id="userId" :read-only="!!project?.archivedAt"
       @unavailable="markUnavailable" @unauthenticated="emit('unauthenticated')" @session-changed="emit('session-changed')" />
     <div v-else class="projects-grid">
       <section v-if="!isDetail" class="surface project-collection" aria-labelledby="projects-list-title">
-        <h3 id="projects-list-title" ref="projectsTitle" class="surface-heading" tabindex="-1">Мои проекты</h3>
-        <p v-if="groups.length === 0" class="surface-content">У вас пока нет проектов.</p>
-        <section v-for="group in groups" :key="group.id" class="project-group" :aria-labelledby="'project-group-' + group.id">
-          <div class="project-group-heading">
+        <h3 id="projects-list-title" ref="projectsTitle" class="surface-heading" tabindex="-1">{{ isArchive ? 'Архив проектов' : 'Мои проекты' }}</h3>
+        <p v-if="groups.length === 0" class="surface-content">{{ isArchive ? 'В архиве пока нет проектов.' : 'У вас пока нет проектов.' }}</p>
+        <section v-for="group in groups" :key="group.id" class="project-group" :aria-labelledby="isArchive ? 'projects-list-title' : 'project-group-' + group.id">
+          <div v-if="!isArchive" class="project-group-heading">
             <h4 :id="'project-group-' + group.id">{{ group.name }}</h4>
             <ProjectSectionActions v-if="group.ownerId === userId" :section-id="group.id" :section-name="group.name"
               :account-id="userId" :name-limit="nameLimit" @renamed="updateSection" @removed="removeSection(group.id)"
@@ -259,7 +297,7 @@ onMounted(load)
         </section>
       </section>
 
-      <section class="surface" aria-labelledby="project-form-title">
+      <section v-if="!isArchive" class="surface" aria-labelledby="project-form-title">
         <h3 id="project-form-title" class="surface-heading">{{ isDetail ? 'О проекте' : 'Новый проект' }}</h3>
         <form v-if="canEdit" class="form-stack surface-content" aria-labelledby="project-form-title"
           @submit.prevent="save" @input="saved = false">
@@ -297,9 +335,26 @@ onMounted(load)
           <p v-if="project.code" class="field-hint">Код проекта {{ project.code }}</p>
           <p class="description">{{ project.description || 'Описание не задано.' }}</p>
         </div>
+        <div v-if="isDetail && isOwner" class="surface-content form-actions">
+          <button v-if="project?.archivedAt" class="button button-primary" type="button" :disabled="archiving" @click="setArchive(false)">Восстановить проект</button>
+          <button v-else class="button" type="button" :disabled="saving" @click="archiveError = ''; archiveDialog?.showModal()">Архивировать проект…</button>
+          <p v-if="project?.archivedAt && archiveError" class="message" role="alert">{{ archiveError }}</p>
+        </div>
+        <dialog v-if="isDetail && canEdit" ref="archiveDialog" class="surface project-archive-dialog"
+          aria-labelledby="archive-project-title" @cancel.prevent="!archiving && archiveDialog?.close()">
+          <form class="form-stack" @submit.prevent="setArchive(true)">
+            <h3 id="archive-project-title">Архивировать проект?</h3>
+            <p>«{{ project?.name }}» исчезнет из активных проектов. Доска и задачи будут доступны для чтения. Вы сможете восстановить проект из архива.</p>
+            <p v-if="archiveError" class="message" role="alert">{{ archiveError }}</p>
+            <div class="form-actions">
+              <button autofocus class="button" type="button" :disabled="archiving" @click="archiveDialog?.close()">Отмена</button>
+              <button class="button button-primary" type="submit" :disabled="archiving">Архивировать проект</button>
+            </div>
+          </form>
+        </dialog>
       </section>
 
-      <section v-if="!isDetail" class="surface" aria-labelledby="project-section-form-title">
+      <section v-if="!isDetail && !isArchive" class="surface" aria-labelledby="project-section-form-title">
         <h3 id="project-section-form-title" class="surface-heading">Новый раздел</h3>
         <form class="form-stack surface-content" aria-labelledby="project-section-form-title"
           @submit.prevent="saveNewSection" @input="sectionCreated = false">
@@ -335,6 +390,9 @@ onMounted(load)
 </template>
 
 <style scoped>
+.project-archive-dialog { width: min(28rem, calc(100% - 2rem)); padding: 1.25rem; }
+.project-archive-dialog::backdrop { background: rgb(0 0 0 / .55); }
+.project-heading-actions a[aria-current="page"] { color: var(--color-accent); border-color: currentColor; }
 .projects {
   max-width: 82rem;
   margin-inline: auto;

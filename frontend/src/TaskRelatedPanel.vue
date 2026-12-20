@@ -14,7 +14,7 @@ import { editTaskById, getTaskById, ProjectRequestError, type ProjectFields, typ
 import type { TaskFieldWrites } from './taskFieldWrites'
 
 const props = defineProps<{ taskId: number; projectId: string; accountId: number; completion: TaskCompletionWrites
-  fieldWrites: TaskFieldWrites; fieldRevision: number }>()
+  fieldWrites: TaskFieldWrites; fieldRevision: number; readOnly?: boolean }>()
 const emit = defineEmits<{
   dismiss: []; navigate: [id: number, returnFocus?: number | string]; changed: []; unauthenticated: []; 'session-changed': []
 }>()
@@ -26,6 +26,7 @@ const notice = ref('')
 const revision = ref(0)
 const controller = new AbortController()
 const placement = computed(() => task.value?.placements.find(item => String(item.projectId) === props.projectId) ?? task.value?.placements[0])
+const viewOnly = computed(() => !!(props.readOnly || task.value?.readOnly || task.value?.archivedAt))
 
 function report(failure: unknown) {
   if (failure instanceof ProjectRequestError && failure.code === 'session_changed') emit('session-changed')
@@ -79,31 +80,32 @@ onBeforeUnmount(() => controller.abort())
     :task-reference="placement?.key ?? 'ID ' + taskId"
     :section="task?.archivedAt ? 'В архиве' : (placement?.sectionName ?? (task ? 'Только у родителя' : ''))"
     :pending="pending" :editing="editing" :tabbed="!!task && !editing" @dismiss="!pending && emit('dismiss')">
-    <template v-if="task && !task.archivedAt && !editing" #completion>
-      <TaskCompletionButton :task="task" :completion="completion" source="related-panel" :disabled="pending" />
+    <template v-if="task && !editing" #completion>
+      <TaskCompletionButton v-if="!viewOnly" :task="task" :completion="completion" source="related-panel" :disabled="pending" />
+      <span v-else>{{ task.completed ? 'Выполнена' : 'Не выполнена' }}</span>
     </template>
-    <template v-if="task && !task.archivedAt && !editing" #completion-problem>
+    <template v-if="task && !viewOnly && !editing" #completion-problem>
       <TaskCompletionNotice :task-id="task.id" :completion="completion" source="related-panel" />
     </template>
     <template v-if="task?.parent && !editing" #relationship>
       <TaskParentLink :task="task" :project-id="projectId" in-panel @navigate="(id, focus) => emit('navigate', id, focus)" />
     </template>
-    <BoardEditor v-if="task && editing" title="Редактирование задачи" submit-label="Сохранить задачу"
+    <BoardEditor v-if="task && editing && !viewOnly" title="Редактирование задачи" submit-label="Сохранить задачу"
       :initial="task" task pane :pending="pending" :error="error" @cancel="editing = false" @submit="edit" />
     <TaskDiscussionTabs v-else-if="task" in-panel :task-id="taskId" :account-id="accountId" :history-revision="revision + fieldRevision + completion.revision(taskId)"
-      :read-only="!!task.archivedAt" @unauthenticated="emit('unauthenticated')">
+      :read-only="viewOnly" @unauthenticated="emit('unauthenticated')">
       <p class="related-description">{{ task.description || 'Описание пока не добавлено.' }}</p>
-      <TaskFieldValues :task-id="taskId" :writes="fieldWrites" :read-only="!!task.archivedAt"
+      <TaskFieldValues :task-id="taskId" :writes="fieldWrites" :read-only="viewOnly"
         @unauthenticated="emit('unauthenticated')" />
       <TaskRelationships :task="task" :project-id="projectId" :account-id="accountId" in-panel
-        :completion="completion" @navigate="(id, focus) => emit('navigate', id, focus)" @changed="relationshipsChanged"
+        :completion="completion" :read-only="viewOnly" @navigate="(id, focus) => emit('navigate', id, focus)" @changed="relationshipsChanged"
         @unauthenticated="emit('unauthenticated')" @session-changed="emit('session-changed')" />
       <p v-if="notice" class="relationship-message" role="status">{{ notice }}</p>
     </TaskDiscussionTabs>
     <p v-else-if="error" class="message" role="alert">{{ error }}</p>
     <p v-else role="status">Загружаем задачу…</p>
     <template v-if="task && !editing" #footer>
-      <button v-if="!task.archivedAt" type="button" class="button button-primary" @click="editing = true">Редактировать</button>
+      <button v-if="!viewOnly" type="button" class="button button-primary" @click="editing = true">Редактировать</button>
       <TaskCopyActions class="related-copy" :task-id="taskId" compact />
     </template>
   </TaskPanel>

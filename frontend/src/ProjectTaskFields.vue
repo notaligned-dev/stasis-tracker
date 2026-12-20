@@ -5,7 +5,7 @@ import {
   type TaskFieldDefinition, type TaskFieldType,
 } from './projectApi'
 
-const props = defineProps<{ projectId: string; accountId: number }>()
+const props = defineProps<{ projectId: string; accountId: number; readOnly?: boolean }>()
 const emit = defineEmits<{ unavailable: []; unauthenticated: []; 'session-changed': [] }>()
 const fields = ref<TaskFieldDefinition[]>([])
 const editing = ref<false | 'new' | TaskFieldDefinition>(false)
@@ -104,7 +104,7 @@ onMounted(load)
   <section class="surface project-fields" aria-labelledby="project-task-fields-title">
     <header class="project-field-heading">
       <h3 id="project-task-fields-title">Поля задач</h3>
-      <button v-if="!editing && !loading && !loadError" ref="addButton" type="button" class="button button-primary"
+      <button v-if="!readOnly && !editing && !loading && !loadError" ref="addButton" type="button" class="button button-primary"
         @click="begin('new', $event)">+ Добавить поле</button>
       <p>Поля доступны во всех задачах проекта.</p>
     </header>
@@ -127,7 +127,7 @@ onMounted(load)
           <span class="field-type" role="cell">{{ typeLabels[field.type] }}</span>
           <span class="field-key" role="cell"><span class="mobile-key-label">Ключ CLI</span> <code>{{ field.key }}</code></span>
           <span class="field-action" role="cell">
-            <button type="button" class="button" :disabled="saving"
+            <button v-if="!readOnly" type="button" class="button" :disabled="saving"
               :aria-label="(field.type === 'choice' ? 'Настроить: ' : 'Переименовать: ') + field.name"
               @click="begin(field, $event)">{{ field.type === 'choice' ? 'Настроить' : 'Переименовать' }}</button>
           </span>

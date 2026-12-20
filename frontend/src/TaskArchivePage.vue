@@ -4,7 +4,7 @@ import { getArchivedTasks, ProjectRequestError, type ArchivedTask } from './proj
 
 const props = defineProps<{ projectId: string }>()
 const emit = defineEmits<{ unauthenticated: [] }>()
-const archive = ref<{ projectName: string; tasks: ArchivedTask[] }>()
+const archive = ref<{ projectName: string; tasks: ArchivedTask[]; projectArchived?: boolean }>()
 const loading = ref(true)
 const error = ref('')
 const controller = new AbortController()
@@ -45,7 +45,8 @@ onBeforeUnmount(() => controller.abort())
     <p v-if="loading" role="status">Загружаем архив…</p>
     <p v-else-if="error" class="message" role="alert">{{ error }}</p>
     <template v-else-if="archive">
-      <p class="archive-help">Задачи хранятся здесь бессрочно. Откройте задачу, чтобы восстановить её.</p>
+      <p v-if="archive.projectArchived" class="message" role="status">Проект в архиве. Доступен только для чтения.</p>
+      <p v-else class="archive-help">Задачи хранятся здесь бессрочно. Откройте задачу, чтобы восстановить её.</p>
       <p v-if="deleted" class="message" role="status">Задача удалена навсегда.</p>
       <p v-if="!archive.tasks.length" class="surface empty-archive">В этом проекте пока нет архивных задач.</p>
       <div v-else class="surface archive-table">

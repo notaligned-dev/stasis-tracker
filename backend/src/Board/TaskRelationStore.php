@@ -13,11 +13,13 @@ final class TaskRelationStore
     private const REFERENCES = <<<'SQL'
         SELECT matches.relation_id, matches.kind, matches.first_task_id,
                task.id, task.name, task.archived_at, task.completed,
-               placement.project_id, placement.project_name, placement.code,
+               placement.project_id, placement.project_name, placement.code, placement.project_archived_at,
+               active.task_id IS NULL AS project_read_only,
                section.id AS section_id, section.name AS section_name, placement.position
         FROM visible_task
         LEFT JOIN matches ON TRUE
         LEFT JOIN task ON task.id = matches.target_id
+        LEFT JOIN active_visible_tasks active ON active.task_id = task.id
         LEFT JOIN visible_placements placement ON placement.task_id = task.id
         LEFT JOIN board_section section ON section.project_id = placement.project_id AND section.id = placement.section_id
         ORDER BY matches.exact_reference DESC, task.id, placement.project_id
@@ -68,9 +70,9 @@ final class TaskRelationStore
             , matches AS (
                 SELECT target.id AS target_id, NULL AS relation_id, NULL AS kind, NULL AS first_task_id,
                        reference_match.exact_reference
-                FROM visible_task
-                JOIN task anchor ON anchor.id = visible_task.task_id AND anchor.archived_at IS NULL
-                JOIN visible_tasks allowed ON allowed.task_id <> anchor.id
+                FROM active_visible_task
+                JOIN task anchor ON anchor.id = active_visible_task.task_id AND anchor.archived_at IS NULL
+                JOIN active_visible_tasks allowed ON allowed.task_id <> anchor.id
                 JOIN task target ON target.id = allowed.task_id AND target.archived_at IS NULL
                 CROSS JOIN LATERAL (
                     SELECT CONCAT(target.id) = :numeric_reference OR EXISTS (
@@ -178,7 +180,8 @@ final class TaskRelationStore
             $id = (int) $row['id'];
             $result[$id] ??= ['id' => $id, 'name' => $row['name'], 'placements' => []]
                 + ($row['completed'] ? ['completed' => true] : [])
-                + (null === $row['archived_at'] ? [] : ['archivedAt' => TaskArchiveStore::archiveDate($row['archived_at'])]);
+                + (null === $row['archived_at'] ? [] : ['archivedAt' => TaskArchiveStore::archiveDate($row['archived_at'])])
+                + ($row['project_read_only'] ? ['readOnly' => true] : []);
             if (null !== $row['project_id']) {
                 $result[$id]['placements'][] = TaskLookup::placement($row, $id);
             }

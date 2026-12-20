@@ -109,7 +109,10 @@ final class TaskSubtasks
     public function edit(int $taskId, int $accountId, ?string $name, ?string $description): array|string
     {
         return $this->connection->transactional(function () use ($taskId, $accountId, $name, $description): array|string {
-            $this->store->lockTasks([$taskId]);
+            $this->store->lockStructure();
+            if (!$this->store->lockEditableTasks([$taskId], $accountId)) {
+                return 'task_not_found';
+            }
             $task = $this->store->editableTask($taskId, $accountId);
 
             return null === $task ? 'task_not_found' : $this->boards->saveTask($task, $name, $description, $accountId);

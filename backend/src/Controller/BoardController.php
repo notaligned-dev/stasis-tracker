@@ -222,7 +222,7 @@ final class BoardController
             return $this->error('invalid_section', Response::HTTP_BAD_REQUEST);
         }
 
-        return $this->respond($this->boards->createSection($project->getId(), $name), Response::HTTP_CREATED);
+        return $this->found($this->boards->createSection($project->getId(), $name), 'project_not_found', Response::HTTP_CREATED);
     }
 
     #[Route('/sections/{sectionId}', methods: ['PATCH'])]
@@ -300,8 +300,8 @@ final class BoardController
             return $this->error('invalid_placement', Response::HTTP_BAD_REQUEST);
         }
         $target = $this->resolveProject($user, (string) $fields['targetProjectId']);
-        if ($target instanceof JsonResponse) {
-            return $target;
+        if ($target instanceof JsonResponse || null !== $target->getArchivedAt()) {
+            return $target instanceof JsonResponse ? $target : $this->error('project_not_found', Response::HTTP_NOT_FOUND);
         }
         $taskId = $this->positiveId($taskId);
         $result = null === $taskId ? 'task_not_found' : $this->boards->placeTask($project->getId(), $taskId, $target->getId(), $fields['sectionId'], $user->getId());
@@ -361,7 +361,8 @@ final class BoardController
         }
         $project = $ownerOnly ? $this->projects->findOwnedBy($user, $id) : $this->projects->findVisibleTo($user, $id);
 
-        return $project ?? $this->error('project_not_found', Response::HTTP_NOT_FOUND);
+        return null === $project || (null !== $write && null !== $project->getArchivedAt())
+            ? $this->error('project_not_found', Response::HTTP_NOT_FOUND) : $project;
     }
 
     private function taskData(Project $project, ?array $task): ?array

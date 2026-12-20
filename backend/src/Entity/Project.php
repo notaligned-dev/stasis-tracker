@@ -35,6 +35,9 @@ class Project
     #[ORM\JoinColumn(onDelete: 'SET NULL')]
     private ?ProjectSection $projectSection = null;
 
+    #[ORM\Column(nullable: true)]
+    private ?\DateTimeImmutable $archivedAt = null;
+
     public function __construct(
         #[ORM\ManyToOne]
         #[ORM\JoinColumn(nullable: false)]
@@ -102,6 +105,18 @@ class Project
     public function getProjectSectionId(): ?int
     {
         return $this->projectSection?->getId();
+    }
+
+    public function getArchivedAt(): ?\DateTimeImmutable
+    {
+        return $this->archivedAt;
+    }
+
+    public function setArchived(bool $archived): void
+    {
+        $this->archivedAt = $archived
+            ? $this->archivedAt ?? new \DateTimeImmutable('now', new \DateTimeZone('UTC'))
+            : null;
     }
 
     public function taskKey(int $taskId): ?string

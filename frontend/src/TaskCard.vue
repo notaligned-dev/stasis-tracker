@@ -9,7 +9,7 @@ import TaskFieldPreview from './TaskFieldPreview.vue'
 import type { BoardTask } from './projectApi'
 import { orderedFilledFields } from './taskFieldDisplay'
 
-const props = withDefaults(defineProps<{ task: BoardTask; projectId?: number; disabled: boolean; selected: boolean; fieldKeys: readonly string[]; showGrip?: boolean; completion?: TaskCompletionWrites }>(), { showGrip: true })
+const props = withDefaults(defineProps<{ task: BoardTask; projectId?: number; disabled: boolean; selected: boolean; fieldKeys: readonly string[]; showGrip?: boolean; completion?: TaskCompletionWrites; readOnly?: boolean }>(), { showGrip: true })
 const emit = defineEmits<{
   open: []
   action: [action: TaskMenuAction]
@@ -52,7 +52,7 @@ const fields = computed(() => orderedFilledFields(props.task.fields, props.field
         <button :id="'task-title-' + task.id" type="button" :disabled="disabled"
           :aria-expanded="selected" :aria-controls="selected ? 'task-panel' : undefined">{{ task.name }}</button>
       </h4>
-      <TaskActionMenu :task-id="task.id" :task-name="task.name" :disabled="disabled"
+      <TaskActionMenu v-if="!readOnly" :task-id="task.id" :task-name="task.name" :disabled="disabled"
         @pointerdown.stop="pointerGesture = 'menu'" @click.stop @select="emit('action', $event)" />
     </div>
     <TaskCompletionNotice v-if="completion" :task-id="task.id" :completion="completion" source="card" @click.stop />

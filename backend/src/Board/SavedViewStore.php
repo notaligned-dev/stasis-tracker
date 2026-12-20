@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace App\Board;
 
 use App\Database\Sql;
+use App\Project\ProjectWriteLock;
 use Doctrine\DBAL\Connection;
 use Doctrine\DBAL\Exception\UniqueConstraintViolationException;
 use Doctrine\DBAL\ParameterType;
@@ -44,6 +45,14 @@ final class SavedViewStore
 
     public function create(int $project, int $account, string $login, string $name, bool $shared, array $config): array|string
     {
+        return $this->connection->transactional(function () use ($project, $account, $login, $name, $shared, $config): array|string {
+            return ProjectWriteLock::active($this->connection, $project)
+                ? $this->insert($project, $account, $login, $name, $shared, $config) : 'project_not_found';
+        });
+    }
+
+    private function insert(int $project, int $account, string $login, string $name, bool $shared, array $config): array|string
+    {
         $mysql = Sql::isMysql($this->connection);
         $configJson = json_encode($config, JSON_THROW_ON_ERROR | JSON_UNESCAPED_UNICODE);
         $configType = $mysql ? 'JSON' : 'JSONB';
@@ -75,6 +84,9 @@ final class SavedViewStore
     public function share(int $project, int $account, string $login, int $id, bool $shared): ?array
     {
         return $this->connection->transactional(function () use ($project, $account, $login, $id, $shared): ?array {
+            if (!ProjectWriteLock::active($this->connection, $project)) {
+                return null;
+            }
             $updated = $this->connection->executeStatement(<<<'SQL'
                 UPDATE project_saved_view SET shared = :shared
                 WHERE id = :id AND project_id = :project AND author_id = :account AND EXISTS (

@@ -29,6 +29,9 @@ const deleteMenu = useTemplateRef('deleteMenu')
 const article = useTemplateRef('article')
 const origin = computed(() => task.value?.placements.find(placement => String(placement.projectId) === props.archiveProjectId)
   ?? task.value?.placements[0])
+const projectReadOnly = computed(() => !!(task.value?.readOnly || (props.archiveProjectId && origin.value?.projectArchived)))
+const readOnly = computed(() => projectReadOnly.value || !!task.value?.archivedAt)
+const cannotRestore = computed(() => projectReadOnly.value || !!task.value?.placements.some(placement => placement.projectArchived))
 const historyRevision = ref(0)
 const taskFields = ref<TaskField[]>()
 const fieldWrites = useTaskFieldWrites(props.accountId, (taskId, fields) => {
@@ -70,7 +73,7 @@ async function loadTask(showLoading = true) {
 }
 
 async function restore() {
-  if (!task.value?.archivedAt || !origin.value || restoring.value) return
+  if (!task.value?.archivedAt || !origin.value || restoring.value || cannotRestore.value) return
   restoring.value = true
   restoreError.value = ''
   try {
@@ -178,34 +181,35 @@ onBeforeUnmount(() => controller.abort())
         <div class="task-page-meta">
         <p class="task-id">{{ task.archivedAt ? origin?.key ?? 'ID ' + task.id : 'ID ' + task.id }}
           <span v-if="task.archivedAt" class="tag archive-tag">В архиве</span>
-          <span v-if="task.archivedAt" class="archived-completion">
+          <span v-if="projectReadOnly" class="tag archive-tag">Проект в архиве · Только чтение</span>
+          <span v-if="readOnly" class="archived-completion">
             <span class="archived-mark" :class="{ 'is-completed': completion.isCompleted(task) }" aria-hidden="true">{{ completion.isCompleted(task) ? '✓' : '' }}</span>
             {{ completion.isCompleted(task) ? 'Выполнена' : 'Не выполнена' }}
           </span>
         </p>
-        <TaskCompletionButton v-if="!task.archivedAt && !editing" :task="task" :completion="completion" source="page" />
+        <TaskCompletionButton v-if="!readOnly && !editing" :task="task" :completion="completion" source="page" />
         </div>
         <h2>{{ task.name }}</h2>
-        <TaskCompletionNotice v-if="!task.archivedAt && !editing" :task-id="task.id" :completion="completion" source="page" />
+        <TaskCompletionNotice v-if="!readOnly && !editing" :task-id="task.id" :completion="completion" source="page" />
       </header>
-      <BoardEditor v-if="editing" title="Редактирование задачи" submit-label="Сохранить задачу"
+      <BoardEditor v-if="editing && !readOnly" title="Редактирование задачи" submit-label="Сохранить задачу"
         :initial="task" task :pending="saving" :error="editError" @cancel="editing = false" @submit="saveTask" />
       <template v-else>
       <h3 v-if="!task.archivedAt">Описание</h3>
       <p v-if="task.description" class="task-description">{{ task.description }}</p>
       <p v-else class="task-description empty">Описание пока не добавлено.</p>
       <p v-if="restoreError" class="message" role="alert">{{ restoreError }}</p>
-      <TaskFieldValues :task-id="task.id" :initial="taskFields" :writes="fieldWrites" :read-only="!!task.archivedAt"
+      <TaskFieldValues :task-id="task.id" :initial="taskFields" :writes="fieldWrites" :read-only="readOnly"
         @values="acceptFields" @unauthenticated="emit('unauthenticated')" />
       <TaskRelationships :task="task" :account-id="accountId" :project-id="archiveProjectId"
-        :completion="completion" @changed="relationshipsChanged" @unauthenticated="emit('unauthenticated')" @session-changed="emit('session-changed')" />
+        :completion="completion" :read-only="readOnly" @changed="relationshipsChanged" @unauthenticated="emit('unauthenticated')" @session-changed="emit('session-changed')" />
       <footer v-if="!task.archivedAt">
-        <button class="button button-primary direct-edit" type="button" @click="editError = ''; editing = true">Редактировать</button>
+        <button v-if="!readOnly" class="button button-primary direct-edit" type="button" @click="editError = ''; editing = true">Редактировать</button>
         <TaskCopyActions :task-id="task.id" />
       </footer>
-      <TaskDiscussionTabs class="page-discussion" :task-id="task.id" :account-id="accountId" :history-revision="historyRevision + completion.revision(task.id)" :read-only="!!task.archivedAt"
+      <TaskDiscussionTabs class="page-discussion" :task-id="task.id" :account-id="accountId" :history-revision="historyRevision + completion.revision(task.id)" :read-only="readOnly"
         @unauthenticated="emit('unauthenticated')" />
-      <div v-if="task.archivedAt && origin" class="archive-restore">
+      <div v-if="task.archivedAt && origin && !cannotRestore" class="archive-restore">
         <button class="button button-primary" type="button" :disabled="restoring" @click="restore">
           {{ restoring ? 'Восстанавливаем…' : 'Восстановить' }}
         </button>

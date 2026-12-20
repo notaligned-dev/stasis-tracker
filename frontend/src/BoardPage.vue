@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, useTemplateRef, watch } from 'vue'
+import { projectSectionsChangeKey } from './projectGroups'
 import BoardEditor from './BoardEditor.vue'
 import ProjectSidebar from './ProjectSidebar.vue'
 import TaskCard from './TaskCard.vue'
@@ -40,7 +41,8 @@ const board = ref<ProjectBoard | null>(null)
 const selection = useBoardSelection(props.projectId, props.userId, handleViewError)
 const { layout: view, query, filters, sort, saved, localFields, config, temporary, hasCriteria, results, busy, opening, error: selectionError } = selection
 const viewTools = useTemplateRef('viewTools')
-const canManage = computed(() => project.value?.ownerId === props.userId)
+const readOnly = computed(() => !!project.value?.archivedAt)
+const canManage = computed(() => !readOnly.value && project.value?.ownerId === props.userId)
 const fieldDisplay = computed(() => board.value?.fieldDisplay)
 const boardFieldKeys = computed(() => (temporary.value ? localFields.value.board : undefined) ?? fieldDisplay.value?.views.board ?? ['deadline'])
 const listFieldKeys = computed(() => {
@@ -139,7 +141,7 @@ function handleViewError(error: unknown): boolean {
   if (!(error instanceof ProjectRequestError)) return false
   if (error.status === 401) emit('unauthenticated')
   else if (error.code === 'session_changed') emit('session-changed')
-  else if (error.code === 'project_not_found') markUnavailable()
+  else if (error.code === 'project_not_found') void load()
   else return false
   return true
 }
@@ -170,8 +172,16 @@ async function load({ keepBoard = false, reportError = true } = {}) {
     if (displayWriteRevision !== displayStartedAt && data.fieldDisplay && fieldDisplay.value) {
       data.fieldDisplay.views = fieldDisplay.value.views
     }
+    if (details.archivedAt && !project.value?.archivedAt) {
+      inlineEditing.value = null
+      taskAction.value = null
+      archiveDialog.value = null
+      resetTaskEditor()
+      endDrag()
+    }
     project.value = details
     board.value = data
+    unavailable.value = false
     selection.refresh()
   } catch (error) {
     if (error instanceof ProjectRequestError && error.status === 401) {
@@ -317,7 +327,7 @@ async function beginTaskEdit() {
     } else if (failure?.status === 401) {
       emit('unauthenticated')
     } else if (failure?.code === 'project_not_found') {
-      markUnavailable()
+      await load({ keepBoard: true })
     } else if (failure?.code === 'task_not_found') {
       closeTask()
       notice.value = { text: 'Доска или задача недоступна.', role: 'alert' }
@@ -382,7 +392,8 @@ async function save(write: () => Promise<string | void>, confirmation: string, s
         focus = taskOrigin.value
       }
     } else if (failure?.code === 'project_not_found') {
-      markUnavailable()
+      await load({ keepBoard: true })
+      if (readOnly.value) notice.value = { text: 'Изменения не сохранены. Проект в архиве.', role: 'alert' }
     } else if (failure?.code === 'task_not_found' && isTask) {
       taskAction.value = null
       resetTaskEditor()
@@ -566,6 +577,14 @@ function dropCard(event: DragEvent, sectionId: number, beforeTaskId: number | nu
   void moveCard(taskId, sectionId, beforeTaskId)
 }
 
+function refreshArchive() {
+  if (readOnly.value && !pending.value) void load({ keepBoard: true, reportError: false })
+}
+
+function refreshProjectStorage(event: StorageEvent) {
+  if (event.key === projectSectionsChangeKey && !pending.value) void load({ keepBoard: true })
+}
+
 onMounted(() => {
   const url = new URL(window.location.href)
   if (url.searchParams.get('restored') === '1') {
@@ -574,6 +593,12 @@ onMounted(() => {
     window.history.replaceState(window.history.state, '', url)
   }
   void load()
+  window.addEventListener('focus', refreshArchive)
+  window.addEventListener('storage', refreshProjectStorage)
+})
+onBeforeUnmount(() => {
+  window.removeEventListener('focus', refreshArchive)
+  window.removeEventListener('storage', refreshProjectStorage)
 })
 </script>
 
@@ -607,6 +632,7 @@ onMounted(() => {
         <button class="button" type="button" @click="load()">Повторить</button>
       </template>
       <template v-else-if="board && project">
+        <p v-if="readOnly" class="message" role="status">Проект в архиве. Доступен только для чтения.</p>
         <p v-for="failure in fieldSaveErrors" :key="failure.key" class="message" role="alert">{{ failure.text }}</p>
         <div class="board-header">
           <h2 id="board-title" class="page-title" tabindex="-1">{{ project.name }}</h2>
@@ -628,14 +654,14 @@ onMounted(() => {
                   Список
                 </button>
               </div>
-              <ProjectViewFields v-if="fieldDisplay" :project-id="projectId" :account-id="userId" :view="view"
+              <ProjectViewFields v-if="fieldDisplay && !readOnly" :project-id="projectId" :account-id="userId" :view="view"
                 :definitions="fieldDisplay.definitions" :selected-keys="fieldPickerKeys" :can-manage="canManage"
                 :temporary="temporary"
                 @saved="acceptDisplaySettings" @unavailable="markUnavailable"
                 @unauthenticated="emit('unauthenticated')" @session-changed="emit('session-changed')" />
               <BoardViewTools v-if="fieldDisplay" ref="viewTools" :project-id="projectId" :account-id="userId"
                 :config="{ ...config, query, fieldKeys: currentFieldKeys }" :sections="board.sections"
-                :definitions="fieldDisplay.definitions" :selected="saved"
+                :definitions="fieldDisplay.definitions" :selected="saved" :read-only="readOnly"
                 @search="query = $event" @apply="selection.apply" @select="selection.select"
                 @ordinary="selection.ordinary" @saved="selection.activate($event)" @shared="saved = $event"
                 @failure="handleViewError" />
@@ -667,7 +693,7 @@ onMounted(() => {
               <span class="selection-reset-full">{{ filters.length || sort !== defaultSort(view) ? 'Сбросить поиск и фильтры' : 'Очистить поиск' }}</span>
               <span class="selection-reset-short">Сбросить</span>
             </button>
-            <button v-if="(!saved || selectionChanged) && results" class="button selection-save" type="button"
+            <button v-if="!readOnly && (!saved || selectionChanged) && results" class="button selection-save" type="button"
               @click="viewTools?.openSave()">＋ {{ saved?.owned === false ? 'Сохранить копию…' : 'Сохранить вид…' }}</button>
           </div>
           <p v-if="selectionError" class="selection-error" role="alert">{{ selectionError }}
@@ -708,7 +734,7 @@ onMounted(() => {
             <BoardEditor v-if="inlineEditing?.kind === 'new-task' && inlineEditing.sectionId === section.id" class="new-task"
               title="Новая задача" submit-label="Создать задачу" task
               :pending="pending" :error="inlineError" @submit="addTask(section.id, $event)" @cancel="cancelInline" />
-            <button v-else :id="'add-task-' + section.id" class="button column-add" type="button" :disabled="pending || !!inlineEditing"
+            <button v-else-if="!readOnly" :id="'add-task-' + section.id" class="button column-add" type="button" :disabled="pending || !!inlineEditing"
               @click="beginInline({ kind: 'new-task', sectionId: section.id }, 'add-task-' + section.id)">
               <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true">
                 <path d="M12 5v14M5 12h14" />
@@ -717,10 +743,10 @@ onMounted(() => {
             </button>
 
             <TaskCard v-for="task in section.tasks" :key="task.id" :task="task" :project-id="board.projectId" :disabled="pending"
-              :field-keys="boardFieldKeys" :completion="completion"
+              :field-keys="boardFieldKeys" :completion="readOnly ? undefined : completion" :read-only="readOnly"
               :selected="activeTask?.task.id === task.id"
               :class="{ 'drop-before': dropTarget?.beforeTaskId === task.id }"
-              :draggable="sort === 'manual' && !pending && !inlineEditing" :show-grip="sort === 'manual'"
+              :draggable="!readOnly && sort === 'manual' && !pending && !inlineEditing" :show-grip="!readOnly && sort === 'manual'"
               @open="openTask({ kind: 'view-task', taskId: task.id }, 'task-title-' + task.id)"
               @action="openTask({ kind: $event, taskId: task.id }, 'task-actions-' + task.id)"
               @dragstart="startDrag($event, task.id)" @dragend="endDrag"
@@ -733,14 +759,15 @@ onMounted(() => {
         </div>
         <div id="project-task-list" v-show="showMatchingTasks && !showEmptySelection && view === 'list'">
           <TaskList v-if="view === 'list'" :sections="visibleSections" :project-id="board.projectId" :selected-id="activeTask?.task.id" :task-order="results?.taskOrder"
-            :field-keys="listFieldKeys ?? undefined" :completion="completion" :definitions="fieldDisplay?.definitions" :persist-field="taskFieldWrites.save"
+            :field-keys="listFieldKeys ?? undefined" :completion="readOnly ? undefined : completion" :definitions="fieldDisplay?.definitions"
+            :persist-field="readOnly ? undefined : taskFieldWrites.save" :read-only="readOnly"
             :disabled="pending" @open="(taskId) => openTask({ kind: 'view-task', taskId }, 'task-title-' + taskId)"
             @action="(kind, taskId) => openTask({ kind, taskId }, 'task-actions-' + taskId)" />
         </div>
       </template>
     </section>
     <TaskRelatedPanel v-if="relatedId !== undefined && taskAction" id="task-panel" class="board-task-panel"
-      :key="relatedId" :task-id="relatedId" :project-id="projectId" :account-id="userId"
+      :key="relatedId" :task-id="relatedId" :project-id="projectId" :account-id="userId" :read-only="readOnly"
       :completion="completion" :field-writes="taskFieldWrites" :field-revision="historyRevision"
       @navigate="navigateRelationship" @changed="relationshipsChanged" @dismiss="closeTask"
       @unauthenticated="emit('unauthenticated')" @session-changed="emit('session-changed')" />
@@ -754,13 +781,14 @@ onMounted(() => {
         <TaskParentLink :task="relationshipDetails" :project-id="projectId" in-panel @navigate="navigateRelationship" />
       </template>
       <template v-if="taskAction.kind === 'view-task' && !editorInitial" #completion>
-        <TaskCompletionButton :task="activeTask.task" :completion="completion" source="panel" :disabled="pending" />
+        <TaskCompletionButton v-if="!readOnly" :task="activeTask.task" :completion="completion" source="panel" :disabled="pending" />
+        <span v-else>{{ activeTask.task.completed ? 'Выполнена' : 'Не выполнена' }}</span>
       </template>
       <template v-if="taskAction.kind === 'view-task' && !editorInitial" #completion-problem>
         <TaskCompletionNotice :task-id="activeTask.task.id" :completion="completion" source="panel" />
       </template>
       <template v-if="taskAction.kind === 'view-task' && !editorInitial" #actions>
-        <TaskActionMenu id-prefix="panel-task" :task-id="activeTask.task.id" :task-name="activeTask.task.name" :disabled="pending"
+        <TaskActionMenu v-if="!readOnly" id-prefix="panel-task" :task-id="activeTask.task.id" :task-name="activeTask.task.name" :disabled="pending"
           @select="kind => openTask({ kind, taskId: activeTask!.task.id }, 'panel-task-actions-' + activeTask!.task.id)" />
       </template>
       <template v-if="taskAction.kind === 'view-task'">
@@ -768,14 +796,14 @@ onMounted(() => {
           title="Редактирование задачи" submit-label="Сохранить задачу" :initial="editorInitial" :draft="editorDraft" task pane
           :pending="pending" :error="taskError" @draft="updateDraft(activeTask.task.id, $event)"
           @submit="editTask(activeTask.task.id, $event)" @cancel="cancelTaskEdit(activeTask.task.id)" />
-        <TaskDiscussionTabs v-else in-panel :task-id="activeTask.task.id" :account-id="userId" :history-revision="historyRevision + completion.revision(activeTask.task.id)"
+        <TaskDiscussionTabs v-else in-panel :task-id="activeTask.task.id" :account-id="userId" :history-revision="historyRevision + completion.revision(activeTask.task.id)" :read-only="readOnly"
           @unauthenticated="emit('unauthenticated')">
           <p v-if="activeTask.task.description" class="full-description" tabindex="0">{{ activeTask.task.description }}</p>
           <p v-else class="empty-description">Описание пока не добавлено.</p>
-          <TaskFieldValues :task-id="activeTask.task.id" :initial="activeTask.task.fields" :writes="taskFieldWrites"
+          <TaskFieldValues :task-id="activeTask.task.id" :initial="activeTask.task.fields" :writes="taskFieldWrites" :read-only="readOnly"
             @values="updateFieldValues" @unauthenticated="emit('unauthenticated')" />
           <TaskRelationships v-if="relationshipDetails" :task="relationshipDetails" :account-id="userId" :project-id="projectId" in-panel :focus-relation="typeof returnFocusId === 'string' ? returnFocusId : undefined"
-            :completion="completion" @navigate="navigateRelationship" @changed="relationshipsChanged"
+            :completion="completion" :read-only="readOnly" @navigate="navigateRelationship" @changed="relationshipsChanged"
             @unauthenticated="emit('unauthenticated')" @session-changed="emit('session-changed')" />
           <p v-if="taskError" class="message" role="alert">{{ taskError }}</p>
         </TaskDiscussionTabs>
@@ -787,7 +815,7 @@ onMounted(() => {
         @submit="(targetId, sectionId) => activeTask && addPlacement(activeTask.task.id, targetId, sectionId)"
         @change="taskError = ''" @cancel="closeTask" @unauthenticated="emit('unauthenticated')" />
       <template v-if="taskAction.kind === 'view-task' && !editorInitial" #footer>
-        <button ref="viewEditButton" class="button button-primary task-edit-button" type="button" :disabled="checkingEditor || pending"
+        <button v-if="!readOnly" ref="viewEditButton" class="button button-primary task-edit-button" type="button" :disabled="checkingEditor || pending"
           @click="beginTaskEdit">{{ checkingEditor ? 'Открываем редактор…' : 'Редактировать' }}</button>
         <TaskCopyActions class="board-task-copy" :task-id="activeTask.task.id" compact />
       </template>

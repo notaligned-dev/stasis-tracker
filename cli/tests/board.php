@@ -22,6 +22,10 @@ $global = ['id' => 42, 'name' => $task['name'], 'description' => $task['descript
 foreach (['42', 'sa-42'] as $reference) {
     expectJson(request(['tasks:show', $reference], $token, 'GET /api/tasks/'.$reference.' HTTP/1.1', '200 OK', json_encode($global)), $global);
 }
+$projectReadOnly = $global + ['readOnly' => true];
+$projectReadOnly['placements'][0]['projectArchived'] = true;
+expectJson(request(['tasks:show', '42'], $token, 'GET /api/tasks/42 HTTP/1.1', '200 OK',
+    json_encode($projectReadOnly, JSON_THROW_ON_ERROR)), $projectReadOnly);
 $hidden = request(['tasks:show', 'UX-42'], $token, 'GET /api/tasks/UX-42 HTTP/1.1', '404 Not Found', '{"error":"task_not_found"}');
 $missing = request(['tasks:show', '9999'], $token, 'GET /api/tasks/9999 HTTP/1.1', '404 Not Found', '{"error":"task_not_found"}');
 expectError($hidden, '404', $token);

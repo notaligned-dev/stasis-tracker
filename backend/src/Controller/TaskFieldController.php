@@ -27,7 +27,7 @@ final class TaskFieldController
     #[Route('/api/projects/{id}/task-fields', methods: ['GET'])]
     public function definitions(#[CurrentUser] ?User $user, string $id): JsonResponse
     {
-        $projectId = $this->ownedProject($user, $id);
+        $projectId = $this->ownedProject($user, $id, includeArchived: true);
 
         return $projectId instanceof JsonResponse ? $projectId : $this->respond($this->definitions->list($projectId));
     }
@@ -84,24 +84,27 @@ final class TaskFieldController
             return $denial;
         }
         $id = $this->positiveId($taskId);
+        if (null === $id) {
+            return $this->taskValues(null);
+        }
         $input = json_decode($request->getContent());
         try {
-            $values = null === $id ? null : $this->fields->change($id, $user->getId(), $key, $input instanceof \stdClass ? $input : new \stdClass());
+            return $this->writes->inTaskContext($user, $request, fn () => $this->taskValues(
+                $this->fields->change($id, $user->getId(), $key, $input instanceof \stdClass ? $input : new \stdClass()),
+            ));
         } catch (\InvalidArgumentException $exception) {
             return $this->error($exception->getMessage(), 'task_field_not_found' === $exception->getMessage() ? 404 : 422);
         }
-
-        return $this->taskValues($values);
     }
 
-    private function ownedProject(?User $user, string $reference): int|JsonResponse
+    private function ownedProject(?User $user, string $reference, bool $includeArchived = false): int|JsonResponse
     {
         if (null === $user) {
             return $this->error('unauthenticated', 401);
         }
         $id = $this->positiveId($reference);
 
-        return null !== $id && null !== $this->projects->findOwnedBy($user, $id)
+        return null !== $id && null !== $this->projects->findOwnedBy($user, $id, $includeArchived)
             ? $id : $this->error('project_not_found', 404);
     }
 

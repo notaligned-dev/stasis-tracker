@@ -11,7 +11,7 @@ import DurationFieldEditor from './DurationFieldEditor.vue'
 import { formatDuration } from './taskDuration'
 import { fieldDisplayValue, orderedFilledFields } from './taskFieldDisplay'
 
-const props = defineProps<{ sections: BoardSection[]; projectId?: number; selectedId?: number; disabled: boolean; fieldKeys?: readonly string[]; taskOrder?: number[]; completion?: TaskCompletionWrites; definitions?: TaskFieldDefinition[]
+const props = defineProps<{ sections: BoardSection[]; projectId?: number; selectedId?: number; disabled: boolean; fieldKeys?: readonly string[]; taskOrder?: number[]; completion?: TaskCompletionWrites; definitions?: TaskFieldDefinition[]; readOnly?: boolean
   persistField?: (taskId: number, field: TaskField, value: string | null) => Promise<boolean> }>()
 const emit = defineEmits<{ open: [taskId: number]; action: [action: TaskMenuAction, taskId: number] }>()
 
@@ -112,7 +112,7 @@ function deadlineValue(task: BoardTask) {
           <span v-else>{{ estimate ? fieldDisplayValue(estimate) : '—' }}</span>
         </div>
         <div class="task-list-actions" role="cell" @click.stop>
-          <TaskActionMenu id-prefix="list-task" :task-id="task.id" :task-name="task.name" :disabled="disabled"
+          <TaskActionMenu v-if="!readOnly" id-prefix="list-task" :task-id="task.id" :task-name="task.name" :disabled="disabled"
             @select="emit('action', $event, task.id)" />
         </div>
         <TaskCompletionNotice v-if="completion" class="list-completion-notice" :task-id="task.id" :completion="completion" source="list" @click.stop />

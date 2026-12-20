@@ -70,10 +70,9 @@ final class TaskSubtaskStore
 
     public function editableTask(int $taskId, int $accountId): ?array
     {
-        return $this->connection->fetchAssociative(TaskVisibility::forTask($this->connection).<<<'SQL'
+        return $this->connection->fetchAssociative(TaskVisibility::editable($this->connection).<<<'SQL'
             SELECT task.id, task.name, task.description, task.completed
-            FROM visible_task
-            JOIN task ON task.id = visible_task.task_id AND task.archived_at IS NULL
+            FROM editable_task JOIN task ON task.id = editable_task.id
             SQL, TaskVisibility::parameters($taskId, $accountId)) ?: null;
     }
 
@@ -131,12 +130,14 @@ final class TaskSubtaskStore
                 FROM task_subtask link WHERE link.child_id IN (:ids)
             )
             SELECT links.anchor, links.direction, task.id, task.name, task.archived_at, task.completed,
-                   placement.project_id, placement.project_name, placement.code,
+                   placement.project_id, placement.project_name, placement.code, placement.project_archived_at,
+                   active.task_id IS NULL AS project_read_only,
                    section.id AS section_id, section.name AS section_name, placement.position
             FROM links
             JOIN visible_tasks anchor ON anchor.task_id = links.anchor
             JOIN visible_tasks related ON related.task_id = links.related
             JOIN task ON task.id = links.related
+            LEFT JOIN active_visible_tasks active ON active.task_id = task.id
             LEFT JOIN visible_placements placement ON placement.task_id = task.id
             LEFT JOIN board_section section ON section.project_id = placement.project_id AND section.id = placement.section_id
             ORDER BY links.anchor, task.id, placement.project_id
@@ -149,7 +150,8 @@ final class TaskSubtaskStore
             $reference ??= [
                 'id' => (int) $row['id'], 'name' => $row['name'], 'placements' => [],
             ] + ($row['completed'] ? ['completed' => true] : [])
-                + (null === $row['archived_at'] ? [] : ['archivedAt' => TaskArchiveStore::archiveDate($row['archived_at'])]);
+                + (null === $row['archived_at'] ? [] : ['archivedAt' => TaskArchiveStore::archiveDate($row['archived_at'])])
+                + ($row['project_read_only'] ? ['readOnly' => true] : []);
             if (null !== $row['project_id']) {
                 $reference['placements'][] = TaskLookup::placement($row, (int) $row['id']);
             }
@@ -181,19 +183,21 @@ final class TaskSubtaskStore
         return $this->connection->fetchAllAssociative(TaskVisibility::forTask($this->connection).<<<SQL
             SELECT task.id, task.name, candidate.project_id, candidate.project_name, candidate.code,
                    section.id AS section_id, section.name AS section_name, candidate.position
-            FROM visible_task
-            JOIN task parent ON parent.id = visible_task.task_id AND parent.archived_at IS NULL
+            FROM active_visible_task
+            JOIN task parent ON parent.id = active_visible_task.task_id AND parent.archived_at IS NULL
             CROSS JOIN LATERAL (
                 SELECT placement.*
                 FROM visible_placements placement
                 JOIN task target ON target.id = placement.task_id AND target.archived_at IS NULL
-                WHERE placement.task_id <> visible_task.task_id
+                WHERE placement.task_id <> active_visible_task.task_id
+                  AND placement.project_archived_at IS NULL
                   AND NOT EXISTS (SELECT 1 FROM task_subtask link WHERE link.child_id = parent.id)
                   AND NOT EXISTS (SELECT 1 FROM task_subtask link WHERE link.child_id = target.id OR link.parent_id = target.id)
                   AND $matches
                   AND NOT EXISTS (
                       SELECT 1 FROM visible_placements earlier
                       WHERE earlier.task_id = placement.task_id AND earlier.project_id < placement.project_id
+                        AND earlier.project_archived_at IS NULL
                         AND $matchesEarlier
                   )
                 ORDER BY placement.task_id, placement.project_id

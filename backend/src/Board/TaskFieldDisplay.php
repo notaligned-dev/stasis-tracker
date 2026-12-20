@@ -42,9 +42,7 @@ final class TaskFieldDisplay
             }
             unset($available[$key]);
         }
-        $this->store->replace($projectId, $accountId, $view, $keys);
-
-        return true;
+        return $this->store->replace($projectId, $accountId, $view, $keys);
     }
 
     private function definitions(int $projectId): array

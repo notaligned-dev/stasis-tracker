@@ -47,6 +47,9 @@ final class TaskLookup
             'description' => $rows[0]['description'],
             'placements' => $placements,
         ] + ($rows[0]['completed'] ? ['completed' => true] : []);
+        if ($rows[0]['project_read_only']) {
+            $task['readOnly'] = true;
+        }
         if (null !== $rows[0]['archived_at']) {
             $task['archivedAt'] = TaskArchiveStore::archiveDate($rows[0]['archived_at']);
         }
@@ -80,6 +83,7 @@ final class TaskLookup
             'sectionId' => (int) $row['section_id'],
             'sectionName' => $row['section_name'],
             'position' => (int) $row['position'],
-        ] + (null === $row['code'] ? [] : ['key' => $row['code'].'-'.$taskId]);
+        ] + (null === $row['code'] ? [] : ['key' => $row['code'].'-'.$taskId])
+            + (null === ($row['project_archived_at'] ?? null) ? [] : ['projectArchived' => true]);
     }
 }

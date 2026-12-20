@@ -7,6 +7,7 @@ import {
 } from './projectApi'
 
 const props = defineProps<{
+  readOnly?: boolean
   projectId: string; accountId: number; config: SavedViewConfig
   sections: BoardSection[]; definitions: TaskFieldDefinition[]; selected: SavedProjectView | null
 }>()
@@ -281,7 +282,7 @@ onBeforeUnmount(() => viewRequest?.abort())
           </button>
         </template>
         <p v-if="error" class="tool-error" role="alert">{{ error }}</p>
-        <div class="tool-actions">
+        <div v-if="!readOnly" class="tool-actions">
           <button v-if="selected?.owned" type="button" class="button" @click="openSharing">Доступ…</button>
           <button type="button" class="button" @click="openSave()">{{ selected?.owned === false ? 'Сохранить копию…' : 'Сохранить как новое…' }}</button>
         </div>

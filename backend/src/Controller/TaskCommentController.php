@@ -43,17 +43,13 @@ final class TaskCommentController
 
         $input = json_decode($request->getContent());
         try {
-            $comment = $this->comments->create(
-                $user,
-                $taskId,
-                $input instanceof \stdClass ? $input : null,
-                $this->tokenRequests->matches($request),
-            );
+            return $this->writes->inTaskContext($user, $request, fn () => $this->found(
+                $this->comments->create($user, $taskId, $input instanceof \stdClass ? $input : null, $this->tokenRequests->matches($request)),
+                Response::HTTP_CREATED,
+            ));
         } catch (\InvalidArgumentException $exception) {
             return $this->respond(['error' => $exception->getMessage()], Response::HTTP_UNPROCESSABLE_ENTITY);
         }
-
-        return $this->found($comment, Response::HTTP_CREATED);
     }
 
     private function found(?array $data, int $status): JsonResponse

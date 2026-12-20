@@ -1,6 +1,6 @@
 export type ProjectFields = { name: string; description: string }
 export type ProjectChanges = Partial<ProjectFields & { code: string | null; projectSectionId: number | null }>
-export type Project = ProjectFields & { id: number; ownerId: number; code?: string; projectSectionId?: number }
+export type Project = ProjectFields & { id: number; ownerId: number; code?: string; projectSectionId?: number; archivedAt?: string }
 export type ProjectSection = { id: number; name: string; ownerId: number }
 export type ProjectMember = { id: number; login: string; role: 'owner' | 'member' }
 export type TaskFieldType = 'text' | 'date' | 'number' | 'member' | 'choice' | 'duration'
@@ -15,8 +15,9 @@ export type TaskPlacement = {
   sectionName: string
   position: number
   key?: string
+  projectArchived?: boolean
 }
-export type TaskReference = { id: number; name: string; placements: TaskPlacement[]; completed?: boolean; archivedAt?: string }
+export type TaskReference = { id: number; name: string; placements: TaskPlacement[]; completed?: boolean; archivedAt?: string; readOnly?: boolean }
 export type CompletionBlocker = { id: number; name: string; key?: string }
 export type TaskRelationType = 'blocks' | 'waits_for' | 'related'
 export type TaskRelation = { id: string; type: TaskRelationType; task: TaskReference }
@@ -108,8 +109,12 @@ export function deleteProjectSection(id: number, accountId: number): Promise<{ i
   return writeProject(projectSections + '/' + id, 'DELETE', undefined, accountId)
 }
 
-export function listProjects(): Promise<Project[]> {
-  return fetch(collection).then(json<Project[]>)
+export function listProjects(archived = false): Promise<Project[]> {
+  return fetch(archived ? collection + '/archive' : collection).then(json<Project[]>)
+}
+
+export function changeProjectArchive(id: string, archive: boolean, accountId: number): Promise<Project> {
+  return writeProject(collection + '/' + id + '/archive', archive ? 'POST' : 'DELETE', undefined, accountId)
 }
 
 export function getProject(id: string): Promise<Project> {
@@ -245,7 +250,7 @@ export function editTaskById(taskId: number, fields: Partial<ProjectFields>, acc
   return writeProject('/api/tasks/' + taskId, 'PATCH', fields, accountId)
 }
 
-export function getArchivedTasks(projectId: string, signal: AbortSignal): Promise<{ projectName: string; tasks: ArchivedTask[] }> {
+export function getArchivedTasks(projectId: string, signal: AbortSignal): Promise<{ projectName: string; tasks: ArchivedTask[]; projectArchived?: boolean }> {
   return fetch(collection + '/' + projectId + '/archived-tasks', { cache: 'no-store', signal })
     .then(json<{ projectName: string; tasks: ArchivedTask[] }>)
 }
@@ -304,6 +309,8 @@ async function writeProject<T>(path: string, method: 'POST' | 'PATCH' | 'PUT' | 
   const tokens = await json<{ projects: string }>(await fetch('/api/auth/csrf'))
   const headers: Record<string, string> = { 'X-CSRF-Token': tokens.projects }
   if (accountId !== undefined) headers['X-Stasis-Account-Id'] = String(accountId)
+  const projectContext = window.location.pathname.match(/^\/projects\/([1-9]\d*)\/(?:board|archive)(?:\/|$)/)?.[1]
+  if (projectContext && path.startsWith('/api/tasks/')) headers['X-Stasis-Project-Id'] = projectContext
   const options: RequestInit = { method, headers }
   if (data !== undefined) {
     headers['Content-Type'] = 'application/json'

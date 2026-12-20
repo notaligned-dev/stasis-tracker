@@ -32,6 +32,26 @@ final class ProjectController
         return $this->respond(array_map($this->projectData(...), $this->projects->listFor($user)));
     }
 
+    #[Route('/archive', methods: ['GET'])]
+    public function archive(#[CurrentUser] ?User $user): JsonResponse
+    {
+        return null === $user
+            ? $this->respond(['error' => 'unauthenticated'], Response::HTTP_UNAUTHORIZED)
+            : $this->respond(array_map($this->projectData(...), $this->projects->listFor($user, archived: true)));
+    }
+
+    #[Route('/{id}/archive', requirements: ['id' => '\d+'], methods: ['POST', 'DELETE'])]
+    public function changeArchive(#[CurrentUser] ?User $user, string $id, Request $request): JsonResponse
+    {
+        if ($denied = $this->writeGuard->denial($user, $request)) {
+            return $denied;
+        }
+        $projectId = $this->positiveId($id);
+
+        return $this->projectResponse(null === $projectId ? null
+            : $this->projects->setArchived($user, $projectId, $request->isMethod('POST')));
+    }
+
     #[Route('/{id}', requirements: ['id' => '\d+'], methods: ['GET'])]
     public function show(#[CurrentUser] ?User $user, string $id): JsonResponse
     {
@@ -136,9 +156,8 @@ final class ProjectController
             return $this->respond(['error' => 'project_owner'], Response::HTTP_CONFLICT);
         }
 
-        $this->projects->addMember($project, $member);
-
-        return $this->respond($this->memberData($member, 'member'));
+        return $this->projects->addMember($project, $member)
+            ? $this->respond($this->memberData($member, 'member')) : $this->projectNotFound();
     }
 
     #[Route('/{id}/members/{userId}', requirements: ['id' => '\d+', 'userId' => '\d+'], methods: ['DELETE'])]
@@ -160,9 +179,8 @@ final class ProjectController
             return $this->respond(['error' => 'project_owner'], Response::HTTP_CONFLICT);
         }
 
-        $this->projects->removeMember($project, $memberId);
-
-        return $this->respond(['id' => $memberId]);
+        return $this->projects->removeMember($project, $memberId)
+            ? $this->respond(['id' => $memberId]) : $this->projectNotFound();
     }
 
     private function ownedProject(User $user, string $id): ?Project
@@ -263,6 +281,7 @@ final class ProjectController
         ] + array_filter([
             'code' => $project->getCode(),
             'projectSectionId' => $project->getProjectSectionId(),
+            'archivedAt' => $project->getArchivedAt()?->format(\DateTimeInterface::ATOM),
         ], static fn (mixed $value): bool => null !== $value);
     }
 

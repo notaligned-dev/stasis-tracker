@@ -34,12 +34,14 @@ final class TaskCompletionController
             return $this->respond(['error' => 'invalid_completion'], 400);
         }
 
-        $result = $this->completion->set($id, $user->getId(), $data['completed']);
-        if (null === $result) {
-            return $this->respond(['error' => 'task_not_found'], 404);
-        }
+        return $this->writes->inTaskContext($user, $request, function () use ($id, $user, $data): JsonResponse {
+            $result = $this->completion->set($id, $user->getId(), $data['completed']);
+            if (null === $result) {
+                return $this->respond(['error' => 'task_not_found'], 404);
+            }
 
-        return $this->respond($result, isset($result['error']) ? 409 : 200);
+            return $this->respond($result, isset($result['error']) ? 409 : 200);
+        });
     }
 
     private function respond(array $data, int $status): JsonResponse
