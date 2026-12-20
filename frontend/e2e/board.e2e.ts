@@ -61,6 +61,154 @@ async function selectCardAction(card: Locator, name: string) {
   await card.getByRole('menuitem', { name, exact: true }).click()
 }
 
+test('SA-138: создание задачи в непустом поиске обновляет выборку и всю доску', async ({ page }) => {
+  const project = cli<Project>('projects:create', 'SA-138 Создание')
+  const [section] = cli<ProjectBoard>('projects:board', project.id).sections
+  const initial = cli<BoardTask>('tasks:create', project.id, section.id, 'Маяк существующий')
+  const match = 'Маяк новый'
+  const nonmatch = 'Радар новый'
+  const column = page.locator('[aria-labelledby="section-' + section.id + '"]')
+  const titles = column.getByRole('heading', { level: 4 })
+  const addButton = column.getByRole('button', { name: 'Добавить задачу' })
+  const search = page.getByRole('textbox', { name: 'Поиск по названию, описанию или ID' })
+  const panel = page.locator('#task-panel')
+
+  async function add(name: string) {
+    await addButton.click()
+    const form = column.getByRole('form', { name: 'Новая задача' })
+    await form.getByLabel('Название задачи').fill(name)
+    await form.getByRole('button', { name: 'Создать задачу' }).click()
+    await expect(form).toBeHidden()
+  }
+
+  await signIn(page, 'board-owner', '/projects/' + project.id + '/board')
+  await search.fill('Маяк')
+  await expect(titles).toHaveText([initial.name])
+  await add(match)
+  const card = column.getByRole('button', { name: match, exact: true })
+  await expect(card).toBeFocused()
+  await card.press('Enter')
+  await expect(panel.getByRole('heading', { name: match, exact: true })).toBeVisible()
+  await panel.getByRole('button', { name: 'Закрыть', exact: true }).click()
+  await expect(card).toBeFocused()
+  await add(nonmatch)
+  await expect(addButton).toBeFocused()
+  await expect(search).toHaveValue('Маяк')
+  const filtered = cli<ProjectBoard>('projects:board', project.id, '--query=Маяк')
+  await expect(titles).toHaveText(filtered.sections[0].tasks.map(task => task.name))
+  await expect(titles).toHaveText([initial.name, match])
+  await page.getByLabel('Очистить поиск', { exact: true }).click()
+  await expect(titles).toHaveText([initial.name, match, nonmatch])
+})
+
+test('SA-138: переименование обновляет порядок и видимость в сохранённом списке', async ({ page }) => {
+  const project = cli<Project>('projects:create', 'SA-138 Переименование')
+  const path = '/projects/' + project.id + '/board'
+  const [section] = cli<ProjectBoard>('projects:board', project.id).sections
+  const first = cli<BoardTask>('tasks:create', project.id, section.id, 'Маяк А')
+  const second = cli<BoardTask>('tasks:create', project.id, section.id, 'Маяк Б')
+  const moved = 'Маяк Я'
+  const hidden = 'Радар'
+  const viewName = 'Маяки по названию'
+  const search = page.getByRole('textbox', { name: 'Поиск по названию, описанию или ID' })
+  const list = page.locator('#project-task-list')
+  const titles = list.locator('.task-list-title')
+  const panel = page.locator('#task-panel')
+  const listButton = page.getByRole('button', { name: 'Список', exact: true })
+  const filter = page.getByRole('button', { name: 'Убрать условие «' + section.name + '»' })
+  const filterArgs = ['--query=Маяк', '--layout=list', '--sort=name-asc', '--filter=section:is:' + section.id]
+
+  async function rename(from: string, to: string) {
+    await list.getByRole('button', { name: from, exact: true }).click()
+    await expect(panel.getByRole('heading', { name: from, exact: true })).toBeVisible()
+    await panel.getByRole('button', { name: 'Редактировать', exact: true }).click()
+    const form = panel.getByRole('form', { name: 'Редактирование задачи' })
+    await form.getByLabel('Название задачи').fill(to)
+    await form.getByRole('button', { name: 'Сохранить задачу', exact: true }).click()
+    await expect(panel).toBeHidden()
+  }
+
+  await signIn(page, 'board-owner', path)
+  await listButton.click()
+  await search.fill('Маяк')
+  await page.getByRole('button', { name: /^Фильтры/ }).click()
+  const filters = page.getByRole('dialog', { name: 'Фильтры и сортировка' })
+  await filters.getByRole('button', { name: 'Добавить условие' }).click()
+  await filters.getByLabel('Поле условия 1').selectOption('section')
+  await filters.getByLabel('Оператор условия 1').selectOption('is')
+  await filters.getByLabel('Значение условия 1').selectOption(String(section.id))
+  await filters.getByLabel('Сортировка').selectOption('name-asc')
+  await filters.getByRole('button', { name: 'Применить' }).click()
+  await expect(titles).toHaveText([first.name, second.name])
+  await page.getByRole('button', { name: /Сохранить вид/ }).click()
+  const save = page.getByRole('dialog', { name: 'Сохранить представление' })
+  await save.getByLabel('Название').fill(viewName)
+  await save.getByRole('button', { name: 'Сохранить', exact: true }).click()
+  const viewButton = page.getByRole('button', { name: viewName, exact: true })
+  await expect(viewButton).toBeVisible()
+
+  await rename(first.name, moved)
+  await expect(titles).toHaveText([second.name, moved])
+  await expect(list.getByRole('button', { name: moved, exact: true })).toBeFocused()
+  expect(cli<ProjectBoard>('projects:board', project.id, ...filterArgs).taskOrder).toEqual([second.id, first.id])
+  await rename(moved, hidden)
+  await expect(titles).toHaveText([second.name])
+  await expect(listButton).toBeFocused()
+  expect(cli<ProjectBoard>('projects:board', project.id, '--saved-view=' + viewName).taskOrder).toEqual([second.id])
+  await expect(search).toHaveValue('Маяк')
+  await expect(listButton).toHaveAttribute('aria-pressed', 'true')
+  await expect(filter).toBeVisible()
+  await expect(viewButton).toBeVisible()
+  await page.getByRole('button', { name: 'Сбросить поиск и фильтры', exact: true }).click()
+  await expect(titles).toHaveText([hidden, second.name])
+})
+
+test('SA-138: добавление и переименование колонки обновляет доску при активном фильтре', async ({ page }) => {
+  const project = cli<Project>('projects:create', 'SA-138 Колонки')
+  const [section] = cli<ProjectBoard>('projects:board', project.id).sections
+  const task = cli<BoardTask>('tasks:create', project.id, section.id, 'Проверить колонку')
+  const added = 'Обзор'
+  const renamed = 'Проверяем'
+  const panel = page.locator('#task-panel')
+  const kanban = page.locator('#project-kanban')
+  const headings = kanban.getByRole('heading', { level: 3 })
+  const column = kanban.locator('[aria-labelledby="section-' + section.id + '"]')
+
+  await signIn(page, 'board-owner', '/projects/' + project.id + '/board')
+  await page.getByRole('button', { name: /^Фильтры/ }).click()
+  const filters = page.getByRole('dialog', { name: 'Фильтры и сортировка' })
+  await filters.getByRole('button', { name: 'Добавить условие' }).click()
+  await filters.getByLabel('Поле условия 1').selectOption('section')
+  await filters.getByLabel('Оператор условия 1').selectOption('is')
+  await filters.getByLabel('Значение условия 1').selectOption(String(section.id))
+  await filters.getByRole('button', { name: 'Применить' }).click()
+  await expect(kanban.getByRole('heading', { level: 4 })).toHaveText([task.name])
+
+  const renameButton = column.getByRole('button', { name: 'Переименовать колонку' })
+  await renameButton.click()
+  const editor = column.getByRole('form', { name: 'Переименование колонки' })
+  await editor.getByLabel('Название колонки').fill(renamed)
+  await editor.getByRole('button', { name: 'Сохранить название колонки' }).click()
+  await expect(renameButton).toBeFocused()
+  await expect(column.getByRole('heading', { name: renamed, exact: true })).toBeVisible()
+  await expect(page.getByRole('button', { name: 'Убрать условие «' + renamed + '»' })).toBeVisible()
+  await column.getByRole('button', { name: task.name, exact: true }).click()
+  await expect(panel.getByText(renamed, { exact: true })).toBeVisible()
+  await panel.getByRole('button', { name: 'Закрыть', exact: true }).click()
+
+  const addButton = page.getByRole('button', { name: 'Добавить колонку' })
+  await addButton.click()
+  const form = page.getByRole('form', { name: 'Новая колонка' })
+  await form.getByLabel('Название колонки').fill(added)
+  await form.getByRole('button', { name: 'Создать колонку' }).click()
+  await expect(addButton).toBeFocused()
+  const filtered = cli<ProjectBoard>('projects:board', project.id, '--filter=section:is:' + section.id)
+  await expect(headings).toHaveText(filtered.sections.map(item => item.name))
+  await expect(kanban.getByRole('heading', { name: added, exact: true })).toBeVisible()
+  await page.getByRole('button', { name: 'Сбросить поиск и фильтры', exact: true }).click()
+  await expect(headings).toHaveText(filtered.sections.map(item => item.name))
+})
+
 test('поиск, фильтры и именованные представления согласованы в вебе и CLI', async ({ browser, page }) => {
   test.setTimeout(120_000)
   const project = cli<Project>('projects:create', 'Проверка представлений', '--code=SV')
@@ -807,6 +955,10 @@ for (const [surface, failure] of [
     }
 
     await signIn(page, 'board-owner', initialPath)
+    if (failure === 500) {
+      await page.getByRole('textbox', { name: 'Поиск по названию, описанию или ID' }).fill('задача')
+      await expect(page.getByRole('button', { name: /Сохранить вид/ })).toBeVisible()
+    }
     if (failure === 'connectionreset') await page.locator('#task-title-' + second.id).click()
     if (failure !== 422) await openFirst()
     await expect(inputA).toHaveValue('1')
@@ -820,8 +972,14 @@ for (const [surface, failure] of [
       ? 'Проверьте значение поля «Баллы».'
       : 'Не удалось сохранить поле «Баллы». Попробуйте ещё раз.')
     await expect(retry(a)).toHaveCount(failure === 422 ? 0 : 1)
+    const refreshed = failure === 500
+      ? page.waitForResponse(response => response.request().method() === 'GET'
+        && new URL(response.url()).pathname === '/api/projects/' + project.id + '/board'
+        && new URL(response.url()).searchParams.get('query') === 'задача')
+      : undefined
     await enter(inputB, savedB)
     await expect(editor.getByRole('status')).toHaveText('Значение поля «Отметка» сохранено.')
+    if (refreshed) expect((await refreshed).ok()).toBe(true)
     await expect(inputA).toBeEditable()
     await expect(inputA).toHaveValue(draftA)
     await expect(errorA).toBeVisible()

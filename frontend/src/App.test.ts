@@ -145,6 +145,51 @@ it('shows the same unavailable project screen for a missing or private project',
   expect(wrapper.find('a[href="/"]').exists()).toBe(true)
 })
 
+it.each(['POST', 'PATCH', 'DELETE'])('refreshes the account after a stale project section write (%s)', async (method) => {
+  const sectionsPath = '/api/project-sections'
+  const section = { id: 21, name: 'Раздел прежней сессии', ownerId: account.id }
+  const writePath = method === 'POST' ? sectionsPath : sectionsPath + '/' + section.id
+  let sessionChanged = false
+  const fetch = vi.fn(async (path: string, options?: RequestInit) => {
+    if (path === writePath && options?.method === method) {
+      sessionChanged = true
+      return Response.json({ error: 'session_changed' }, { status: 409 })
+    }
+    if (path === '/api/auth/csrf') return Response.json({ projects: 'current-session-token' })
+    if (path === '/api/auth/me') return Response.json(sessionChanged ? member : account)
+    if (path === sectionsPath) return Response.json(sessionChanged ? [] : [section])
+    if (path === '/api/projects') return Response.json([])
+    throw new Error('Unexpected request to ' + path)
+  })
+  vi.stubGlobal('fetch', fetch)
+  const wrapper = mount(App)
+  await flushPromises()
+
+  if (method === 'POST') {
+    const form = wrapper.get('form[aria-labelledby="project-section-form-title"]')
+    await form.get('input').setValue('Новый раздел')
+    await form.trigger('submit')
+  } else {
+    const action = method === 'PATCH' ? 'Переименовать…' : 'Удалить…'
+    await wrapper.findAll('.section-actions button').find(button => button.text() === action)!.trigger('click')
+    const form = wrapper.get('dialog form')
+    if (method === 'PATCH') await form.get('input').setValue('Новое имя')
+    await form.trigger('submit')
+  }
+  await flushPromises()
+
+  expect(fetch).toHaveBeenCalledWith(writePath, expect.objectContaining({
+    method,
+    headers: expect.objectContaining({
+      'X-CSRF-Token': 'current-session-token',
+      'X-Stasis-Account-Id': String(account.id),
+    }),
+  }))
+  expect(wrapper.text()).toContain(member.login)
+  expect(wrapper.text()).not.toContain(section.name)
+  expect(wrapper.find('dialog').exists()).toBe(false)
+})
+
 it.each(['POST', 'DELETE'])('refreshes the account after a stale membership write (%s)', async (method) => {
   window.history.replaceState({}, '', '/projects/42')
   const rosterPath = '/api/projects/42/members'

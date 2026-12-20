@@ -1,4 +1,4 @@
-import { computed, onBeforeUnmount, readonly, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, readonly, ref, watch } from 'vue'
 import { formatDuration, parseDuration } from './taskDuration'
 import {
   getBoardSelection, ProjectRequestError, type BoardFilter, type BoardSection, type BoardSort,
@@ -70,8 +70,10 @@ export function useBoardSelection(projectId: string, accountId: number, handleEr
   const results = computed(() => snapshot.value?.key === key.value ? snapshot.value.data : null)
   const busy = computed(() => requesting.value || opening.value || (!!key.value && !results.value && !error.value))
   let openRequest: AbortController | undefined
+  let pendingSelection: Promise<void> | undefined
 
   watch([key, revision], ([requestKey, version], _, onCleanup) => {
+    pendingSelection = undefined
     if (snapshot.value?.key !== requestKey) snapshot.value = null
     error.value = ''
     if (!requestKey || snapshot.value?.revision === version) {
@@ -82,7 +84,16 @@ export function useBoardSelection(projectId: string, accountId: number, handleEr
     const settings = config.value
     const current = () => !controller.signal.aborted && requestKey === key.value && version === revision.value
     requesting.value = true
-    const timer = window.setTimeout(async () => {
+    const delay = new Promise<void>(resolve => {
+      const timer = window.setTimeout(resolve, 180)
+      onCleanup(() => {
+        window.clearTimeout(timer)
+        controller.abort()
+        resolve()
+      })
+    })
+    pendingSelection = delay.then(async () => {
+      if (!current()) return
       try {
         const data = await getBoardSelection(projectId, settings, controller.signal)
         if (current()) snapshot.value = { key: requestKey, revision: version, data }
@@ -94,8 +105,7 @@ export function useBoardSelection(projectId: string, accountId: number, handleEr
       } finally {
         if (current()) requesting.value = false
       }
-    }, 180)
-    onCleanup(() => { window.clearTimeout(timer); controller.abort() })
+    })
   })
 
   function chooseLayout(next: ProjectView) {
@@ -173,8 +183,9 @@ export function useBoardSelection(projectId: string, accountId: number, handleEr
   }
 
   function revalidate() {
-    // The same selection can stay mounted while the server rechecks membership after a completion write.
+    // Keep the selection mounted so focus can return after its membership and order are updated.
     revision.value++
+    return nextTick(() => pendingSelection)
   }
 
   onBeforeUnmount(() => openRequest?.abort())
