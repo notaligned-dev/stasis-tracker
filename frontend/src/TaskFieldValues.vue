@@ -2,54 +2,78 @@
 import { computed, onBeforeUnmount, onMounted, ref, useId, watch } from 'vue'
 import { listTaskFields, ProjectRequestError, type TaskField } from './projectApi'
 import { fieldDisplayValue } from './taskFieldDisplay'
-import type { TaskFieldWrite } from './taskFieldWrites'
+import { taskFieldError, type TaskFieldWrites } from './taskFieldWrites'
 import DurationFieldEditor from './DurationFieldEditor.vue'
 import MemberFieldEditor from './MemberFieldEditor.vue'
 
-const props = defineProps<{ taskId: number; initial?: TaskField[]; write?: TaskFieldWrite; readOnly?: boolean
-  persist?: (taskId: number, field: TaskField, value: string | null) => Promise<boolean> }>()
+const props = defineProps<{ taskId: number; initial?: TaskField[]; writes: TaskFieldWrites; readOnly?: boolean }>()
 const emit = defineEmits<{
   values: [taskId: number, fields: TaskField[]]
-  save: [taskId: number, field: TaskField, value: string | null]
   unauthenticated: []
 }>()
 const id = useId()
 const fields = ref<TaskField[]>([])
 const drafts = ref<Record<string, string>>({})
 const loading = ref(false)
-const pending = computed(() => loading.value || props.write?.pending === true)
-const failed = computed(() => props.write?.pending === false ? props.write : undefined)
+const write = computed(() => props.writes.pending.get(props.taskId))
+const failures = computed(() => props.writes.failures.get(props.taskId))
+const pending = computed(() => loading.value || !!write.value)
 const message = ref('')
 const loadError = ref('')
-const controller = new AbortController()
+let controller: AbortController | undefined
+
+function draftFor(field: TaskField) {
+  return write.value?.key === field.key ? write.value : failures.value?.get(field.key)
+}
+
+function valueFor(field: TaskField) {
+  const draft = draftFor(field)
+  return draft ? draft.value : field.value
+}
+
+function memberFor(field: TaskField): TaskField {
+  const draft = draftFor(field)
+  if (!draft || draft.value === field.value) return field
+  return { ...field, value: draft.value, label: draft.label ?? null, formerMember: false }
+}
 
 function show(values: TaskField[]) {
   fields.value = values
-  drafts.value = Object.fromEntries(values.map(field => [field.key, field.type === 'number' ? fieldDisplayValue(field) : field.value ?? '']))
-  const change = props.write?.change
-  if (change) drafts.value[change.field.key] = change.value ?? ''
+  drafts.value = Object.fromEntries(values.map(field => {
+    const draft = draftFor(field)
+    const value = draft ? draft.value : field.type === 'number' ? fieldDisplayValue(field) : field.value
+    return [field.key, value ?? '']
+  }))
 }
 
 async function load() {
+  controller?.abort()
+  const request = new AbortController()
+  controller = request
   loadError.value = ''
   loading.value = true
   try {
-    const values = await listTaskFields(props.taskId, controller.signal)
-    if (controller.signal.aborted) return
+    const values = await listTaskFields(props.taskId, request.signal)
+    if (request.signal.aborted) return
     show(values)
     emit('values', props.taskId, values)
   } catch (failure) {
-    if (controller.signal.aborted) return
+    if (request.signal.aborted) return
     if (failure instanceof ProjectRequestError && failure.status === 401) emit('unauthenticated')
     loadError.value = 'Не удалось загрузить поля задачи.'
   } finally {
-    loading.value = false
+    if (!request.signal.aborted) loading.value = false
   }
 }
 
-function save(field: TaskField, value: string | null) {
-  if (props.readOnly || pending.value || (field.value === value && failed.value?.change.field.key !== field.key)) return
-  emit('save', props.taskId, field, value)
+function save(field: TaskField, value: string | null, label?: string) {
+  if (props.readOnly || field.unavailable || pending.value || (field.value === value && !failures.value?.has(field.key))) return
+  void props.writes.save(props.taskId, field, value, label)
+}
+
+function retry(field: TaskField) {
+  const failure = failures.value?.get(field.key)
+  if (failure?.retryable) save(field, failure.value, failure.label)
 }
 
 function commit(field: TaskField, event: Event) {
@@ -58,18 +82,16 @@ function commit(field: TaskField, event: Event) {
   save(field, input.value || null)
 }
 
-watch(() => props.initial, values => { if (values) show(values) }, { immediate: true })
-watch(() => props.write, (write, previous) => {
-  if (write) {
-    drafts.value[write.change.field.key] = write.change.value ?? ''
-    message.value = ''
-  } else if (previous?.pending) {
-    message.value = 'Значение поля «' + previous.change.field.name + '» сохранено.'
+watch([() => props.initial, write, failures], ([values, current], [, previous]) => {
+  show(values ?? fields.value)
+  if (current) message.value = ''
+  else if (previous?.saved) {
+    message.value = 'Значение поля «' + previous.name + '» сохранено.'
     if (!props.initial) void load()
   }
-})
+}, { immediate: true })
 onMounted(() => { if (!props.initial) void load() })
-onBeforeUnmount(() => controller.abort())
+onBeforeUnmount(() => controller?.abort())
 </script>
 
 <template>
@@ -84,16 +106,17 @@ onBeforeUnmount(() => controller.abort())
         {{ fieldDisplayValue(field) || '—' }}
         <small v-if="field.formerMember">Больше не в проекте</small>
       </span>
-      <DurationFieldEditor v-else-if="field.type === 'duration' && persist" :trigger-id="id + '-' + field.key"
-        :field-name="field.name" :value="field.value" :disabled="pending" :persist="value => persist!(taskId, field, value)" />
-      <div v-else class="task-field-control" :class="{ 'can-clear': field.value !== null, 'date-control': field.type === 'date',
+      <DurationFieldEditor v-else-if="field.type === 'duration'" :trigger-id="id + '-' + field.key"
+        :field-name="field.name" :value="field.value" :draft-value="draftFor(field)?.value"
+        :disabled="pending" :persist="value => writes.save(taskId, field, value)" />
+      <div v-else class="task-field-control" :class="{ 'can-clear': valueFor(field) !== null || field.value !== null, 'date-control': field.type === 'date',
         'choice-control': field.type === 'choice', 'member-control': field.type === 'member' }">
-        <MemberFieldEditor v-if="field.type === 'member'" :trigger-id="id + '-' + field.key" :field="field"
-          :disabled="pending" @select="save(field, $event)" />
-        <select v-else-if="field.type === 'choice'" :id="id + '-' + field.key" :value="field.value ?? ''" :disabled="pending"
+        <MemberFieldEditor v-if="field.type === 'member'" :trigger-id="id + '-' + field.key" :field="memberFor(field)"
+          :disabled="pending" @select="(value, label) => save(field, value, label)" />
+        <select v-else-if="field.type === 'choice'" :id="id + '-' + field.key" :value="valueFor(field) ?? ''" :disabled="pending"
           @change="commit(field, $event)">
           <option value="">Не выбрано</option>
-          <option v-for="option in field.options?.filter(option => !option.retired || option.id === field.value)"
+          <option v-for="option in field.options?.filter(option => !option.retired || option.id === valueFor(field))"
             :key="option.id" :value="option.id" :disabled="option.retired">{{ option.label }}</option>
         </select>
         <input v-else :id="id + '-' + field.key" v-model="drafts[field.key]" :type="field.type === 'date' ? 'date' : 'text'" lang="ru"
@@ -103,13 +126,16 @@ onBeforeUnmount(() => controller.abort())
           :aria-disabled="pending" :readonly="pending" :placeholder="field.type === 'date' ? undefined : field.type === 'number' ? 'Введите число' : 'Введите значение'"
           @change="commit(field, $event)" @keydown.enter.prevent="($event.target as HTMLInputElement).blur()"
           @keydown.esc="($event.target as HTMLInputElement).blur()">
-        <button v-if="field.value !== null" class="task-field-clear" type="button" :disabled="pending"
+        <button v-if="valueFor(field) !== null || field.value !== null" class="task-field-clear" type="button" :disabled="pending"
           :aria-label="'Очистить: ' + field.name" @mousedown.prevent @click="save(field, null)">×</button>
       </div>
+      <div v-if="!readOnly && !field.unavailable && failures?.has(field.key)" class="task-field-error">
+        <p class="message" role="alert">{{ taskFieldError(field.name, failures.get(field.key)!.retryable) }}</p>
+        <button v-if="failures.get(field.key)?.retryable" type="button" class="button" :disabled="pending"
+          :aria-label="'Повторить сохранение поля «' + field.name + '»'" @click="retry(field)">Повторить сохранение</button>
+      </div>
     </div>
-    <p v-if="loadError || failed" class="message" role="alert">{{ loadError || failed?.error }}</p>
-    <button v-if="failed?.retryable" type="button" class="button" :disabled="pending"
-      @click="save(failed.change.field, failed.change.value)">Повторить сохранение</button>
+    <p v-if="loadError" class="message" role="alert">{{ loadError }}</p>
     <button v-if="loadError && !fields.length" type="button" class="button" @click="load">Повторить</button>
     <p v-if="!fields.length && pending" class="field-load" role="status">Загружаем поля…</p>
     <span v-if="message" class="field-status" role="status">{{ message }}</span>
@@ -139,6 +165,8 @@ h3 { margin: 0 0 0.25rem; font-size: 1rem; }
 .task-field-label { color: var(--color-muted); font-weight: 600; font-size: 0.875rem; overflow-wrap: anywhere; }
 .task-field-label small { display: block; font-weight: normal; }
 .task-field-value { font-size: 0.875rem; font-weight: 600; white-space: pre-wrap; }
+.task-field-error { grid-column: 2; }
+.task-field-error .message { margin: 0 0 .35rem; }
 
 .task-field-control { position: relative; min-width: 0; width: min(100%, 17.5rem); }
 

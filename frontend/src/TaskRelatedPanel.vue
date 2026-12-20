@@ -11,9 +11,10 @@ import TaskCompletionButton from './TaskCompletionButton.vue'
 import TaskCompletionNotice from './TaskCompletionNotice.vue'
 import type { TaskCompletionWrites } from './taskCompletionWrites'
 import { editTaskById, getTaskById, ProjectRequestError, type ProjectFields, type TaskDetails } from './projectApi'
-import { useTaskFieldWrites } from './taskFieldWrites'
+import type { TaskFieldWrites } from './taskFieldWrites'
 
-const props = defineProps<{ taskId: number; projectId: string; accountId: number; completion: TaskCompletionWrites }>()
+const props = defineProps<{ taskId: number; projectId: string; accountId: number; completion: TaskCompletionWrites
+  fieldWrites: TaskFieldWrites; fieldRevision: number }>()
 const emit = defineEmits<{
   dismiss: []; navigate: [id: number, returnFocus?: number | string]; changed: []; unauthenticated: []; 'session-changed': []
 }>()
@@ -24,7 +25,6 @@ const error = ref('')
 const notice = ref('')
 const revision = ref(0)
 const controller = new AbortController()
-const writes = useTaskFieldWrites(props.accountId, () => { revision.value++ }, report)
 const placement = computed(() => task.value?.placements.find(item => String(item.projectId) === props.projectId) ?? task.value?.placements[0])
 
 function report(failure: unknown) {
@@ -90,11 +90,11 @@ onBeforeUnmount(() => controller.abort())
     </template>
     <BoardEditor v-if="task && editing" title="Редактирование задачи" submit-label="Сохранить задачу"
       :initial="task" task pane :pending="pending" :error="error" @cancel="editing = false" @submit="edit" />
-    <TaskDiscussionTabs v-else-if="task" in-panel :task-id="taskId" :account-id="accountId" :history-revision="revision + completion.revision(taskId)"
+    <TaskDiscussionTabs v-else-if="task" in-panel :task-id="taskId" :account-id="accountId" :history-revision="revision + fieldRevision + completion.revision(taskId)"
       :read-only="!!task.archivedAt" @unauthenticated="emit('unauthenticated')">
       <p class="related-description">{{ task.description || 'Описание пока не добавлено.' }}</p>
-      <TaskFieldValues :task-id="taskId" :write="writes.states.get(taskId)" :persist="writes.save" :read-only="!!task.archivedAt"
-        @save="writes.save" @unauthenticated="emit('unauthenticated')" />
+      <TaskFieldValues :task-id="taskId" :writes="fieldWrites" :read-only="!!task.archivedAt"
+        @unauthenticated="emit('unauthenticated')" />
       <TaskRelationships :task="task" :project-id="projectId" :account-id="accountId" in-panel
         :completion="completion" @navigate="(id, focus) => emit('navigate', id, focus)" @changed="relationshipsChanged"
         @unauthenticated="emit('unauthenticated')" @session-changed="emit('session-changed')" />

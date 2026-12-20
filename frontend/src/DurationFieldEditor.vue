@@ -3,7 +3,7 @@ import { computed, nextTick, ref, useId, useTemplateRef, watch } from 'vue'
 import { durationPresets, formatDuration, inspectDuration, maxDurationMinutes, minuteAlternative } from './taskDuration'
 
 const props = defineProps<{
-  fieldName: string; value: string | null; triggerId?: string; disabled?: boolean
+  fieldName: string; value: string | null; draftValue?: string | null; triggerId?: string; disabled?: boolean
   persist: (value: string | null) => Promise<boolean>; advance?: () => void
 }>()
 const id = useId()
@@ -31,7 +31,9 @@ const visibleValue = computed(() => props.value === null ? '+ Оценить' : 
 
 async function open() {
   if (props.disabled || opened.value) return
-  draft.value = props.value === null ? '' : formatDuration(Number(props.value))
+  draft.value = props.draftValue === undefined
+    ? (props.value === null ? '' : formatDuration(Number(props.value)))
+    : props.draftValue ?? ''
   error.value = ''
   opened.value = true
   await nextTick()
@@ -53,6 +55,9 @@ function position() {
 }
 
 watch([opened, draft, error], position, { flush: 'post' })
+watch(() => props.draftValue, (value, previous) => {
+  if (value === undefined && previous !== undefined) error.value = ''
+})
 watch(opened, (isOpen, _, onCleanup) => {
   if (!isOpen) return
   window.addEventListener('resize', position)
@@ -85,7 +90,8 @@ async function save(value: number | null, move = false, clearing = false) {
   const advance = move ? props.advance : undefined
   error.value = ''
   busy.value = true
-  const accepted = String(value) === props.value || await props.persist(value === null ? null : value + 'м')
+  const accepted = (props.draftValue === undefined && String(value) === props.value)
+    || await props.persist(value === null ? null : value + 'м')
   busy.value = false
   if (!accepted) {
     error.value = 'Не удалось сохранить оценку. Повторите попытку.'
@@ -131,7 +137,7 @@ function keydown(event: KeyboardEvent) {
             :disabled="busy" @click="save(preset)">{{ formatDuration(preset) }}</button>
         </div>
         <footer>
-          <button v-if="value !== null" type="button" class="duration-link" :disabled="busy" @click="save(null, false, true)">Очистить</button>
+          <button v-if="value !== null || draftValue != null" type="button" class="duration-link" :disabled="busy" @click="save(null, false, true)">Очистить</button>
           <button type="submit" class="button button-primary" :disabled="busy || !draft.trim() || !!rangeError">{{ saveLabel }}</button>
         </footer>
         <small v-if="advance" class="duration-keys">Enter — сохранить · Tab — следующая · Esc — отмена</small>
