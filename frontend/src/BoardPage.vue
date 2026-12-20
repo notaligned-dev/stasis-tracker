@@ -402,7 +402,7 @@ function addSection(fields: Partial<ProjectFields>) {
   const name = fields.name
   if (name === undefined) return
   void save(async () => {
-    const section = await saveSection(props.projectId, name)
+    const section = await saveSection(props.projectId, name, props.userId)
     board.value?.sections.push({ ...section, tasks: [] })
   }, 'Колонка добавлена.')
 }
@@ -411,13 +411,13 @@ function renameSection(section: BoardSection, fields: Partial<ProjectFields>) {
   const name = fields.name
   if (name === undefined) return
   void save(async () => {
-    section.name = (await saveSection(props.projectId, name, section.id)).name
+    section.name = (await saveSection(props.projectId, name, props.userId, section.id)).name
   }, 'Название колонки сохранено.')
 }
 
 function addTask(section: BoardSection, fields: Partial<ProjectFields>) {
   void save(async () => {
-    const task = await createTask(props.projectId, { ...fields, sectionId: section.id })
+    const task = await createTask(props.projectId, { ...fields, sectionId: section.id }, props.userId)
     section.tasks.push(task)
     return 'task-title-' + task.id
   }, 'Задача создана.')
@@ -453,7 +453,7 @@ function acceptFieldWrite(taskId: number, fields: TaskField[]) {
 
 function addPlacement(taskId: number, targetProjectId: number, sectionId: number) {
   void save(async () => {
-    await placeTask(props.projectId, taskId, targetProjectId, sectionId)
+    await placeTask(props.projectId, taskId, targetProjectId, sectionId, props.userId)
   }, 'Задача добавлена в другой проект.', 'task')
 }
 
@@ -485,19 +485,12 @@ async function moveCard(taskId: number, sectionId: number, beforeTaskId: number 
   pending.value = true
   notice.value = null
   try {
-    await moveTask(props.projectId, taskId, sectionId, beforeTaskId)
+    await moveTask(props.projectId, taskId, sectionId, beforeTaskId, props.userId)
     if (taskAction.value?.kind === 'view-task' && taskAction.value.taskId === taskId) historyRevision.value++
     notice.value = { text: 'Задача перемещена.', role: 'status' }
   } catch (error) {
+    if (handleViewError(error)) return
     const failure = error instanceof ProjectRequestError ? error : undefined
-    if (failure?.status === 401) {
-      emit('unauthenticated')
-      return
-    }
-    if (failure?.code === 'project_not_found') {
-      markUnavailable()
-      return
-    }
     const messages: Record<string, string> = {
       task_not_found: 'Карточка уже недоступна.',
       section_not_found: 'Колонка уже недоступна. Выберите другую колонку.',

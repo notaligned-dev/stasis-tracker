@@ -323,9 +323,11 @@ onMounted(load)
       <ProjectMembers
         v-if="project && projectId"
         :project-id="projectId"
+        :account-id="userId"
         :initial-members="members"
         :can-manage="canEdit"
         @unauthenticated="emit('unauthenticated')"
+        @session-changed="emit('session-changed')"
         @unavailable="markUnavailable"
       />
     </div>

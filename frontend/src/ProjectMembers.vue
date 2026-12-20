@@ -2,8 +2,8 @@
 import { ref } from 'vue'
 import { addProjectMember, ProjectRequestError, removeProjectMember, type ProjectMember } from './projectApi'
 
-const props = defineProps<{ projectId: string; initialMembers: ProjectMember[]; canManage: boolean }>()
-const emit = defineEmits<{ unauthenticated: []; unavailable: [] }>()
+const props = defineProps<{ projectId: string; accountId: number; initialMembers: ProjectMember[]; canManage: boolean }>()
+const emit = defineEmits<{ unauthenticated: []; 'session-changed': []; unavailable: [] }>()
 
 const members = ref([...props.initialMembers])
 const login = ref('')
@@ -26,6 +26,8 @@ async function changeMembership(change: () => Promise<void>) {
     const requestError = failure instanceof ProjectRequestError ? failure : undefined
     if (requestError?.status === 401) {
       emit('unauthenticated')
+    } else if (requestError?.code === 'session_changed') {
+      emit('session-changed')
     } else if (requestError?.code === 'project_not_found') {
       emit('unavailable')
     } else {
@@ -41,7 +43,7 @@ function addMember() {
   if (exactLogin === '') return
 
   return changeMembership(async () => {
-    const member = await addProjectMember(props.projectId, exactLogin)
+    const member = await addProjectMember(props.projectId, exactLogin, props.accountId)
     if (!members.value.some(({ id }) => id === member.id)) members.value.push(member)
     login.value = ''
   })
@@ -49,7 +51,7 @@ function addMember() {
 
 function removeMember(member: ProjectMember) {
   return changeMembership(async () => {
-    const { id } = await removeProjectMember(props.projectId, member.id)
+    const { id } = await removeProjectMember(props.projectId, member.id, props.accountId)
     members.value = members.value.filter((entry) => entry.id !== id)
   })
 }

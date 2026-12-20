@@ -2112,6 +2112,75 @@ test.describe('сенсорная доска', () => {
   })
 })
 
+test('SA-136 — смена аккаунта закрывает создание, перемещение и размещение задачи', async ({ context, page }) => {
+  const source = cli<Project>('projects:create', 'Исходная доска SA-136')
+  const target = cli<Project>('projects:create', 'Целевая доска SA-136')
+  const sourceBefore = cli<ProjectBoard>('projects:board', source.id)
+  const targetBefore = cli<ProjectBoard>('projects:board', target.id)
+  const [first, second] = sourceBefore.sections
+  const [destination] = targetBefore.sections
+  const task = cli<BoardTask>('tasks:create', source.id, first.id, 'Задача для смены аккаунта')
+  cli('projects:members:add', source.id, 'board-member')
+  cli('projects:members:add', target.id, 'board-member')
+  const sourceAfterSetup = cli<ProjectBoard>('projects:board', source.id)
+  const path = '/projects/' + source.id + '/board'
+  const anotherTab = await context.newPage()
+  await signIn(page, 'board-owner', path)
+  const card = page.getByRole('article').filter({ hasText: task.name })
+  const historyRows = page.getByRole('tabpanel', { name: 'История' }).getByRole('listitem')
+
+  await page.getByRole('button', { name: task.name, exact: true }).click()
+  await page.getByRole('tab', { name: 'История' }).click()
+  await expect(historyRows).toHaveCount(1)
+  const historyBefore = await historyRows.allTextContents()
+  await page.getByRole('complementary').getByRole('button', { name: 'Закрыть', exact: true }).click()
+
+  const newTask = page.getByRole('form', { name: 'Новая задача' })
+  const move = page.getByRole('form', { name: 'Перемещение задачи' })
+  const place = page.getByRole('form', { name: 'Добавление задачи в другой проект' })
+  const operations = [
+    { form: newTask, prepare: async () => {
+      await page.getByRole('region', { name: first.name }).getByRole('button', { name: 'Добавить задачу' }).click()
+      await newTask.getByLabel('Название задачи').fill('Незавершённая задача SA-136')
+    } },
+    { form: move, prepare: async () => {
+      await selectCardAction(card, 'Переместить')
+      await move.getByLabel('Колонка').selectOption(String(second.id))
+    } },
+    { form: place, prepare: async () => {
+      await selectCardAction(card, 'Добавить в другой проект')
+      await place.getByLabel('Проект').selectOption(String(target.id))
+      await place.getByLabel('Колонка').selectOption(String(destination.id))
+    } },
+  ]
+
+  await anotherTab.goto(path)
+  let activeLogin = 'board-owner'
+  for (const { form, prepare } of operations) {
+    await page.bringToFront()
+    await expect(page.locator('.account-login')).toHaveText(activeLogin)
+    await prepare()
+    await expect(form).toBeVisible()
+
+    await anotherTab.bringToFront()
+    await anotherTab.getByRole('button', { name: 'Выйти' }).click()
+    await expect(anotherTab.getByRole('heading', { name: 'Вход' })).toBeVisible()
+    activeLogin = activeLogin === 'board-owner' ? 'board-member' : 'board-owner'
+    await signIn(anotherTab, activeLogin, path)
+
+    await page.bringToFront()
+    await expect(page.locator('.account-login')).toHaveText(activeLogin)
+    await expect(form).toHaveCount(0)
+    await expect(card).toBeVisible()
+  }
+
+  expect(cli<ProjectBoard>('projects:board', source.id)).toEqual(sourceAfterSetup)
+  expect(cli<ProjectBoard>('projects:board', target.id)).toEqual(targetBefore)
+  await page.getByRole('button', { name: task.name, exact: true }).click()
+  await page.getByRole('tab', { name: 'История' }).click()
+  await expect(historyRows).toHaveText(historyBefore)
+})
+
 test('смена аккаунта в соседней вкладке скрывает открытый черновик прежнего пользователя', async ({ context, page }) => {
   const project = cli<Project>('projects:create', 'Две вкладки редактора')
   const member = cli<ProjectMember>('projects:members:add', project.id, 'board-member')

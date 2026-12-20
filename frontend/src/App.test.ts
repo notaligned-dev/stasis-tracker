@@ -145,6 +145,44 @@ it('shows the same unavailable project screen for a missing or private project',
   expect(wrapper.find('a[href="/"]').exists()).toBe(true)
 })
 
+it.each(['POST', 'DELETE'])('refreshes the account after a stale membership write (%s)', async (method) => {
+  window.history.replaceState({}, '', '/projects/42')
+  const rosterPath = '/api/projects/42/members'
+  const writePath = method === 'POST' ? rosterPath : rosterPath + '/' + member.id
+  const fetch = vi.fn()
+    .mockResolvedValueOnce(Response.json(account))
+    .mockResolvedValueOnce(Response.json(project))
+    .mockResolvedValueOnce(Response.json([owner, member]))
+    .mockResolvedValueOnce(Response.json([]))
+    .mockResolvedValueOnce(Response.json({ projects: 'current-session-token' }))
+    .mockResolvedValueOnce(Response.json({ error: 'session_changed' }, { status: 409 }))
+    .mockResolvedValueOnce(Response.json(member))
+    .mockResolvedValueOnce(Response.json(project))
+    .mockResolvedValueOnce(Response.json([owner, member]))
+  vi.stubGlobal('fetch', fetch)
+
+  const wrapper = mount(App)
+  await flushPromises()
+  if (method === 'POST') {
+    await wrapper.get('input[name="member-login"]').setValue('new-teammate')
+    await wrapper.get('.member-form').trigger('submit')
+  } else {
+    await wrapper.get('[aria-label="Удалить ' + member.login + '"]').trigger('click')
+  }
+  await flushPromises()
+
+  expect(fetch).toHaveBeenCalledWith(writePath, expect.objectContaining({
+    method,
+    headers: expect.objectContaining({
+      'X-CSRF-Token': 'current-session-token',
+      'X-Stasis-Account-Id': String(account.id),
+    }),
+  }))
+  expect(wrapper.get('.account-login').text()).toBe(member.login)
+  expect(wrapper.get('.member-list').text()).toContain(member.login)
+  expect(wrapper.find('.member-form').exists()).toBe(false)
+})
+
 it('clears private data when a page is restored after the session ends', async () => {
   window.history.replaceState({}, '', '/projects/42')
   const fetch = vi.fn()
@@ -237,7 +275,7 @@ it('lets the owner add and remove a member with session CSRF', async () => {
     '/api/projects/42/members',
     {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': 'project-token' },
+      headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': 'project-token', 'X-Stasis-Account-Id': String(account.id) },
       body: JSON.stringify({ login: member.login }),
     },
   ])
@@ -248,7 +286,7 @@ it('lets the owner add and remove a member with session CSRF', async () => {
   expect(roster.text()).toContain('operator — владелец')
   expect(fetch.mock.calls[7]).toEqual([
     '/api/projects/42/members/13',
-    { method: 'DELETE', headers: { 'X-CSRF-Token': 'project-token' } },
+    { method: 'DELETE', headers: { 'X-CSRF-Token': 'project-token', 'X-Stasis-Account-Id': String(account.id) } },
   ])
 })
 
