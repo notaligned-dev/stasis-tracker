@@ -15,8 +15,8 @@ mkdir -p fixture/{public,vendor}
 touch fixture/{hosting.php,public/index.php,vendor/autoload_runtime.php}
 printf '%s\n' 'RewriteRule ^ index.php [END]' > fixture/public/.htaccess
 
-# The fixture replaces PHP and curl only. The production scripts operate on
-# real directories, tar archives, backup files, symlinks, flock and processes.
+# The production scripts operate on real directories, tar archives, backup
+# files, symlinks, flock and processes; hosting commands are simulated.
 cat > bin/php <<'EOF'
 #!/usr/bin/env bash
 set -euo pipefail
@@ -78,6 +78,12 @@ if [[ ${!#} == current && ${TEST_KILL_AT_BOOT_SWITCH:-} == yes ]]; then
 fi
 EOF
 chmod +x bin/{php,curl,rm,mv}
+cat > bin/mysql <<'EOF'
+#!/usr/bin/env bash
+[[ $* == '--no-defaults --no-login-paths --version' ]]
+EOF
+cp -- bin/mysql bin/mysqldump
+chmod +x -- bin/{mysql,mysqldump}
 export PATH="$root/bin:$PATH"
 
 a=$(printf '%040d' 1)

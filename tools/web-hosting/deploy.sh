@@ -445,6 +445,13 @@ elif [[ $confirmed != - || $active != - || -n $pendingBase ]]; then
     [[ $driver == pgsql ]] || { echo 'Existing installation is PostgreSQL.' >&2; exit 1; }
 fi
 
+if [[ $driver == mysql ]]; then
+    for client in mysql mysqldump; do
+        command "$client" --no-defaults --no-login-paths --version >>"$log" 2>&1 ||
+            die "Required MySQL client $client is unavailable. Check PATH and the private deployment log."
+    done
+fi
+
 if [[ $driver == mysql && $confirmed == - && $active == - && -z $pendingBase ]]; then
     "$php" "$release/hosting.php" check-empty >>"$log" 2>&1
 else
