@@ -117,12 +117,12 @@ export function saveProject(changes: ProjectChanges, accountId: number, id?: str
     id === undefined ? 'POST' : 'PATCH', changes, accountId)
 }
 
-export function addProjectMember(id: string, login: string): Promise<ProjectMember> {
-  return writeProject(collection + '/' + id + '/members', 'POST', { login })
+export function addProjectMember(id: string, login: string, accountId: number): Promise<ProjectMember> {
+  return writeProject(collection + '/' + id + '/members', 'POST', { login }, accountId)
 }
 
-export function removeProjectMember(id: string, userId: number): Promise<{ id: number }> {
-  return writeProject(collection + '/' + id + '/members/' + userId, 'DELETE')
+export function removeProjectMember(id: string, userId: number, accountId: number): Promise<{ id: number }> {
+  return writeProject(collection + '/' + id + '/members/' + userId, 'DELETE', undefined, accountId)
 }
 
 export function getProjectBoard(id: string): Promise<ProjectBoard> {
@@ -176,15 +176,15 @@ export function saveTaskField(id: number, key: string, value: string | null, acc
   return writeProject('/api/tasks/' + id + '/fields/' + encodeURIComponent(key), 'PATCH', { value }, accountId)
 }
 
-export function saveSection(projectId: string, name: string, sectionId?: number): Promise<Omit<BoardSection, 'tasks'>> {
+export function saveSection(projectId: string, name: string, accountId: number, sectionId?: number): Promise<Omit<BoardSection, 'tasks'>> {
   const sections = collection + '/' + projectId + '/sections'
   return sectionId === undefined
-    ? writeProject(sections, 'POST', { name })
-    : writeProject(sections + '/' + sectionId, 'PATCH', { name })
+    ? writeProject(sections, 'POST', { name }, accountId)
+    : writeProject(sections + '/' + sectionId, 'PATCH', { name }, accountId)
 }
 
-export function createTask(projectId: string, fields: Partial<ProjectFields> & { sectionId: number }): Promise<BoardTask> {
-  return writeProject(collection + '/' + projectId + '/tasks', 'POST', fields)
+export function createTask(projectId: string, fields: Partial<ProjectFields> & { sectionId: number }, accountId: number): Promise<BoardTask> {
+  return writeProject(collection + '/' + projectId + '/tasks', 'POST', fields, accountId)
 }
 
 export function getTask(projectId: string, taskId: number): Promise<BoardTask> {
@@ -280,16 +280,16 @@ export function updateTask(projectId: string, taskId: number, changes: Partial<P
   return writeProject(collection + '/' + projectId + '/tasks/' + taskId, 'PATCH', changes, accountId)
 }
 
-export function placeTask(projectId: string, taskId: number, targetProjectId: number, sectionId: number): Promise<BoardTask> {
-  return writeProject(collection + '/' + projectId + '/tasks/' + taskId + '/placements', 'POST', { targetProjectId, sectionId })
+export function placeTask(projectId: string, taskId: number, targetProjectId: number, sectionId: number, accountId: number): Promise<BoardTask> {
+  return writeProject(collection + '/' + projectId + '/tasks/' + taskId + '/placements', 'POST', { targetProjectId, sectionId }, accountId)
 }
 
 export function removePlacement(projectId: string, taskId: number, accountId?: number): Promise<{ id: number }> {
   return writeProject(collection + '/' + projectId + '/tasks/' + taskId + '/placement', 'DELETE', undefined, accountId)
 }
 
-export function moveTask(projectId: string, taskId: number, sectionId: number, beforeTaskId: number | null): Promise<BoardTask> {
-  return writeProject(collection + '/' + projectId + '/tasks/' + taskId + '/placement', 'PATCH', { sectionId, beforeTaskId })
+export function moveTask(projectId: string, taskId: number, sectionId: number, beforeTaskId: number | null, accountId: number): Promise<BoardTask> {
+  return writeProject(collection + '/' + projectId + '/tasks/' + taskId + '/placement', 'PATCH', { sectionId, beforeTaskId }, accountId)
 }
 
 async function writeProject<T>(path: string, method: 'POST' | 'PATCH' | 'PUT' | 'DELETE', data?: object, accountId?: number): Promise<T> {

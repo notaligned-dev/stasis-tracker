@@ -198,6 +198,70 @@ it('keeps unsaved text per task when the user switches cards in the open pane', 
   expect(wrapper.get<HTMLTextAreaElement>('textarea').element.value).toBe('Черновик первой задачи')
 })
 
+it.each([
+  ['creates a task', '#add-task-21', 'Новая задача', 'POST', '/tasks'],
+  ['creates a column', '#add-section', 'Новая колонка', 'POST', '/sections'],
+  ['renames a column', '#rename-section-21', 'Переименование колонки', 'PATCH', '/sections/21'],
+  ['moves a task', 'Переместить', 'Перемещение задачи', 'PATCH', '/tasks/11/placement'],
+  ['places a task', 'Добавить в другой проект', 'Добавление задачи в другой проект', 'POST', '/tasks/11/placements'],
+  ['drags a task', null, null, 'PATCH', '/tasks/11/placement'],
+])('keeps the original account when the user %s', async (_, trigger, formName, method, path) => {
+  const target = { ...project, id: 43 }
+  const writePath = '/api/projects/42' + path
+  const fetch = vi.fn(async (url: string, options?: RequestInit) => {
+    if (url === writePath && options?.method === method) {
+      return Response.json({ error: 'session_changed' }, { status: 409 })
+    }
+    if (url === '/api/auth/csrf') return Response.json({ projects: 'current-session-token' })
+    if (url === '/api/projects') return Response.json([project, target])
+    if (url === '/api/project-sections') return Response.json([])
+    if (url === '/api/projects/42') return Response.json(project)
+    if (url.endsWith('/board?include=fields')) return Response.json(board([first]))
+    throw new Error('Unexpected request to ' + url)
+  })
+  vi.stubGlobal('fetch', fetch)
+  const wrapper = mount(BoardPage, { props: { projectId: '42', userId: 7 }, attachTo: document.body })
+  await flushPromises()
+
+  if (trigger === null) {
+    const dataTransfer = new DataTransfer()
+    await wrapper.get('.task-card').trigger('dragstart', { dataTransfer })
+    await wrapper.get('[aria-labelledby="section-22"]').trigger('drop', { dataTransfer })
+  } else {
+    if (trigger.startsWith('#')) {
+      await wrapper.get(trigger).trigger('click')
+    } else {
+      await wrapper.get('#task-actions-11').trigger('click')
+      await wrapper.findAll('[role="menuitem"]').find(item => item.text().includes(trigger))!.trigger('click')
+      await flushPromises()
+    }
+    const form = wrapper.get(`form[aria-label="${formName}"]`)
+    if (path.endsWith('/placements')) {
+      await form.findAll('select')[0].setValue('43')
+      await flushPromises()
+      await form.findAll('select')[1].setValue('22')
+    } else if (path.endsWith('/placement')) {
+      await form.get('select[name="sectionId"]').setValue('22')
+    } else {
+      await form.get('input').setValue('Устаревший черновик')
+    }
+    await form.trigger('submit')
+  }
+  await flushPromises()
+
+  expect(fetch).toHaveBeenCalledWith(writePath, expect.objectContaining({
+    method,
+    headers: expect.objectContaining({
+      'X-CSRF-Token': 'current-session-token',
+      'X-Stasis-Account-Id': '7',
+    }),
+  }))
+  expect(wrapper.emitted('session-changed')).toHaveLength(1)
+  expect(wrapper.emitted('unauthenticated')).toBeUndefined()
+  expect(wrapper.get('[aria-labelledby="section-21"] article').text()).toContain(first.name)
+  expect(wrapper.find('[aria-labelledby="section-22"] article').exists()).toBe(false)
+})
+
 it.each([true, false])('renders the server order after a move attempt (saved: %s)', async (saved) => {
   const moved = { ...second, position: 0 }
   const original = board([first, second])
@@ -231,7 +295,7 @@ it.each([true, false])('renders the server order after a move attempt (saved: %s
   expect(titles(21)).toEqual([first.name, second.name])
   expect(fetch).toHaveBeenCalledWith('/api/projects/42/tasks/12/placement', {
     method: 'PATCH',
-    headers: { 'X-CSRF-Token': 'project-token', 'Content-Type': 'application/json' },
+    headers: { 'X-CSRF-Token': 'project-token', 'X-Stasis-Account-Id': '13', 'Content-Type': 'application/json' },
     body: JSON.stringify({ sectionId: 21, beforeTaskId: 11 }),
   })
   vi.stubGlobal('fetch', vi.fn(async (url: string) => {
